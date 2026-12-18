@@ -5,7 +5,17 @@ ClampsOutOfRangeValues();
 ReplacesNonFiniteValuesWithDefaults();
 PreservesValidOverrides();
 LeavesOriginalConfigUnchanged();
-Console.WriteLine("All hunting configuration tests passed.");
+NormalizesUndefinedHuntMode();
+HuntRiskEvaluatorTests.Run();
+HuntingPartySelectorTests.Run();
+Console.WriteLine("All hunting domain tests passed.");
+
+static void NormalizesUndefinedHuntMode()
+{
+    var defaults = new HuntingConfig();
+    var input = defaults with { DefaultHuntMode = (DefaultHuntMode)123 };
+    AssertEqual(defaults, input.Normalized(), "Undefined hunt modes fall back to Auto Hunt");
+}
 
 static void ClampsOutOfRangeValues()
 {

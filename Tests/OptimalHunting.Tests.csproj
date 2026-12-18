@@ -5,6 +5,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Source/Domain/HuntingConfig.cs" Link="Domain/HuntingConfig.cs" />
+    <Compile Include="../Source/Domain/*.cs" Link="Domain/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
