@@ -8,6 +8,7 @@ LeavesOriginalConfigUnchanged();
 NormalizesUndefinedHuntMode();
 HuntRiskEvaluatorTests.Run();
 HuntingPartySelectorTests.Run();
+HuntOrderRegistryTests.Run();
 Console.WriteLine("All hunting domain tests passed.");
 
 static void NormalizesUndefinedHuntMode()
