@@ -391,7 +391,8 @@ public sealed class HuntingOrderMapComponent : MapComponent
                     requireTargetReservation: false))
                 continue;
 
-            bool arrived = party.ArrivedHunterIds.Contains(memberId) && IsAtRally(member, party.RallyCell);
+            bool arrived = party.ArrivedHunterIds.Contains(memberId)
+                && (party.Phase == PartyPhase.Engaging || IsAtRally(member, party.RallyCell));
             if (!activeMembersOnly || arrived || CanEngageFromCurrentPosition(member, animal, ally.IsMelee))
                 otherHunters.Add(ally);
         }
