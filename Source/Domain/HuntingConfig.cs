@@ -27,6 +27,9 @@ public sealed record HuntingConfig
 
     public HuntingConfig Normalized() => this with
     {
+        DefaultHuntMode = Enum.IsDefined(typeof(DefaultHuntMode), DefaultHuntMode)
+            ? DefaultHuntMode
+            : DefaultHuntMode.AutoHunt,
         TargetSuccessProbability = NormalizeTargetSuccessProbability(TargetSuccessProbability),
         MaxMeleeExpectedDamageRatio = ClampFinite(
             MaxMeleeExpectedDamageRatio, Defaults.MaxMeleeExpectedDamageRatio, 0.01f, 0.50f),
