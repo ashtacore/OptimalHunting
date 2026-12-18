@@ -71,7 +71,7 @@ public sealed class OptimalHuntingSettings : ModSettings
         GameFont font = Text.Font;
         TextAnchor anchor = Text.Anchor;
         var view = new Rect(0f, 0f, Mathf.Max(1f, inRect.width - 20f), contentHeight);
-        var listing = new Listing_Standard();
+        var listing = new Listing_Standard { maxOneColumn = true };
         Widgets.BeginScrollView(inRect, ref scrollPosition, view);
         try
         {

@@ -89,8 +89,16 @@ public sealed class HuntingOrderMapComponent : MapComponent
         Scribe_Collections.Look(ref savedOrders, "optimalHuntingOrders", LookMode.Deep);
         if (Scribe.mode == LoadSaveMode.PostLoadInit && savedOrders != null)
         {
-            foreach (SavedOrder order in savedOrders)
+            foreach (SavedOrder? order in savedOrders)
+            {
+                if (order == null)
+                {
+                    Log.Warning("[OptimalHunting] Skipped a null hunt order while loading.");
+                    continue;
+                }
+
                 orders.SetOrder(order.AnimalId, order.Mode, order.RequestedCount);
+            }
             savedOrders = null;
         }
         else if (Scribe.mode == LoadSaveMode.Saving)
@@ -145,7 +153,10 @@ public sealed class HuntingOrderMapComponent : MapComponent
         try
         {
             if (active && existing == null)
+            {
+                manager.RemoveAllDesignationsOn(animal);
                 manager.AddDesignation(new Designation(animal, DesignationDefOf.Hunt));
+            }
             else if (!active && existing != null)
                 manager.RemoveDesignation(existing);
         }
@@ -157,33 +168,39 @@ public sealed class HuntingOrderMapComponent : MapComponent
 
     private void ShowPartyForecast(Pawn animal, HuntOrder order, HuntingConfig config)
     {
-        if (order.Mode == HuntOrderMode.Solo)
-            return;
-
         AnimalThreatSnapshot threat = CombatSnapshotMapper.MapAnimal(animal);
         var candidates = new List<HunterSnapshot>();
         foreach (Pawn pawn in map.mapPawns.FreeColonistsSpawned)
         {
+            if (order.Mode == HuntOrderMode.Priority && CombatSnapshotMapper.IsBusyWithEmergencyOrProtectedJob(pawn))
+                continue;
+
             if (CombatSnapshotMapper.TryMapHunter(pawn, animal, config, out HunterSnapshot? hunter))
                 candidates.Add(hunter);
         }
 
-        PartySelectionResult result = order.RequestedHunterCount is int count
+        int? requestedCount = order.Mode == HuntOrderMode.Solo ? 1 : order.RequestedHunterCount;
+        PartySelectionResult result = requestedCount is int count
             ? HuntingPartySelector.SelectFixedCountParty(threat, candidates, count, config)
             : HuntingPartySelector.SelectAutoParty(threat, candidates, config);
 
-        string mode = order.Mode == HuntOrderMode.Priority ? "Priority Hunt" : "Auto Hunt";
+        string mode = order.Mode switch
+        {
+            HuntOrderMode.Solo => "Solo Hunt",
+            HuntOrderMode.Priority => "Priority Hunt",
+            _ => "Auto Hunt"
+        };
         int selected = result.SelectedHunterIds.Count;
         string forecast = selected == 0
             ? "No eligible hunters."
             : $"Estimated chance of zero colonists downed: {result.RiskEstimate.ZeroDownedProbability:P0} with {selected} {(selected == 1 ? "hunter" : "hunters")}.";
-        if (result.InsufficientHunters && result.RequestedCount is int requested)
+        if (order.Mode == HuntOrderMode.ManualCount && result.InsufficientHunters && requestedCount is int requested)
             forecast += $" Requested {requested} hunters, forecast includes {selected}.";
         if (!result.MeetsTargetThreshold)
             forecast += $" Available hunters in this order cannot reach the {config.TargetSuccessProbability:P0} target.";
 
         Messages.Message($"{mode} marked for {animal.LabelShort}. {forecast}", animal,
-            result.MeetsTargetThreshold && !result.InsufficientHunters
+            selected > 0 && result.MeetsTargetThreshold && !result.InsufficientHunters
                 ? MessageTypeDefOf.SilentInput : MessageTypeDefOf.CautionInput, false);
     }
 

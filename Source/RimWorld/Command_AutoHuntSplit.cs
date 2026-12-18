@@ -7,7 +7,7 @@ namespace OptimalHunting;
 
 internal sealed class Command_AutoHuntSplit : Command
 {
-    private static readonly int[] HunterCounts = { 2, 3, 4, 5, 6, 8 };
+    private static readonly int[] HunterCounts = { 2, 3, 4, 5, 6, 7, 8 };
     private readonly Pawn animal;
     private readonly HuntingOrderMapComponent component;
     private bool active;

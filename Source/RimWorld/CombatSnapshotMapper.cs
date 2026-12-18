@@ -68,11 +68,13 @@ internal static class CombatSnapshotMapper
         }
 
         float distance = hunter.Position.DistanceTo(animal.Position);
-        if (!WorkGiver_HunterHunt.HasShieldAndRangedWeapon(hunter)
-            && equippable.PrimaryVerb is { } ranged && ranged.verbProps.Ranged && ranged.Available()
-            && TryMapRangedAttack(hunter, animal, config, weapon, ranged, distance, out snapshot))
+        if (weapon.def.IsRangedWeapon)
         {
-            return true;
+            return equippable.PrimaryVerb is { } ranged && ranged.verbProps.Ranged && ranged.Available()
+                && !ranged.verbProps.onlyManualCast && ranged.GetDamageDef()?.harmsHealth == true
+                && !VerbUtility.UsesExplosiveProjectiles(ranged)
+                && !WorkGiver_HunterHunt.HasShieldAndRangedWeapon(hunter)
+                && TryMapRangedAttack(hunter, animal, config, weapon, ranged, distance, out snapshot);
         }
 
         if (!config.AllowSafeSoloMelee && !config.AllowGroupMelee)
@@ -95,6 +97,20 @@ internal static class CombatSnapshotMapper
         snapshot = CreateHunter(hunter, true, strongest.Dps, 1f, strongest.ArmorPenetration,
             hunter.GetStatValue(StatDefOf.MeleeHitChance), distance);
         return true;
+    }
+
+    internal static bool IsBusyWithEmergencyOrProtectedJob(Pawn pawn)
+    {
+        Job? job = pawn.CurJob;
+        if (job == null)
+            return false;
+
+        JobDef def = job.def;
+        return job.playerForced || job.workGiverDef?.emergency == true
+            || def == JobDefOf.BeatFire || def == JobDefOf.ExtinguishSelf || def == JobDefOf.Rescue
+            || def == JobDefOf.TakeToBedToOperate || def == JobDefOf.Flee || def == JobDefOf.FleeAndCower
+            || (def == JobDefOf.TendPatient && job.targetA.Pawn is { } patient
+                && HealthAIUtility.ShouldBeTendedNowByPlayerUrgent(patient));
     }
 
     private static bool IsEligibleHunter(Pawn hunter, Pawn animal)
@@ -156,8 +172,7 @@ internal static class CombatSnapshotMapper
             damage = properties.beamTotalDamage;
             penetration = properties.beamDamageDef?.defaultArmorPenetration ?? 0f;
         }
-        else if ((verb as Verb_LaunchProjectile)?.Projectile?.projectile is { } projectile
-            && projectile.damageDef.harmsHealth)
+        else if ((verb as Verb_LaunchProjectile)?.Projectile?.projectile is { } projectile)
         {
             damage = projectile.GetDamageAmount(weapon) * shots;
             penetration = projectile.GetArmorPenetration(weapon);
@@ -168,7 +183,8 @@ internal static class CombatSnapshotMapper
         }
 
         float burstSeconds = (shots - 1) * properties.ticksBetweenBurstShots / (float)GenTicks.TicksPerRealSecond;
-        float seconds = properties.warmupTime + properties.AdjustedCooldown(verb, hunter) + burstSeconds;
+        float warmup = verb.WarmupTime * hunter.GetStatValue(StatDefOf.AimingDelayFactor);
+        float seconds = warmup + properties.AdjustedCooldown(verb, hunter) + burstSeconds;
         if (damage <= 0f || seconds <= 0f)
             return false;
 
@@ -186,9 +202,40 @@ internal static class CombatSnapshotMapper
         float penetration, float accuracy, float distance) =>
         new(hunter.thingIDNumber, isMelee, dps, range, penetration, accuracy,
             hunter.GetStatValue(StatDefOf.HuntingStealth),
-            hunter.GetStatValue(StatDefOf.ArmorRating_Sharp), hunter.GetStatValue(StatDefOf.ArmorRating_Blunt),
+            GetOverallArmor(hunter, StatDefOf.ArmorRating_Sharp), GetOverallArmor(hunter, StatDefOf.ArmorRating_Blunt),
             EffectiveHealth(hunter), hunter.GetStatValue(StatDefOf.MoveSpeed),
             distance, PawnUtility.GetManhunterChanceFactorForInstigator(hunter));
+
+    private static float GetOverallArmor(Pawn pawn, StatDef armorStat)
+    {
+        float innateProtection = Math.Clamp(pawn.GetStatValue(armorStat) / 2f, 0f, 1f);
+        float overallProtection = innateProtection;
+        if (pawn.apparel?.WornApparel is { Count: > 0 } apparel)
+        {
+            var layers = new float[apparel.Count];
+            for (int i = 0; i < apparel.Count; i++)
+                layers[i] = 1f - Math.Clamp(apparel[i].GetStatValue(armorStat) / 2f, 0f, 1f);
+
+            HediffSet hediffs = pawn.health.hediffSet;
+            foreach (BodyPartRecord part in hediffs.GetNotMissingParts(depth: BodyPartDepth.Outside))
+            {
+                if (part.coverageAbs <= 0f || hediffs.PartOrAnyAncestorHasDirectlyAddedParts(part))
+                    continue;
+
+                float unprotected = 1f - innateProtection;
+                for (int i = 0; i < apparel.Count; i++)
+                {
+                    if (apparel[i].def.apparel.CoversBodyPart(part))
+                        unprotected *= layers[i];
+                }
+
+                // Each layer reduces the protection left to gain. Uncovered parts retain innate armor.
+                overallProtection += part.coverageAbs * (1f - unprotected - innateProtection);
+            }
+        }
+
+        return Math.Clamp(overallProtection * 2f, 0f, 2f);
+    }
 
     private static MeleeAttack MapMeleeAttack(Pawn pawn, Verb verb)
     {
