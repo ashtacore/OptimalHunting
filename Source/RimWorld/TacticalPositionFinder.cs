@@ -35,7 +35,8 @@ internal static class TacticalPositionFinder
             : 0f;
         float minRange = Math.Max(weaponMinRange, minimumSafeDistance);
         if (!float.IsFinite(range) || range <= 0f || minRange > range
-            || !CombatSnapshotMapper.TryMapHunter(hunter, victim, config, out HunterSnapshot? hunterSnapshot))
+            || !CombatSnapshotMapper.TryMapHunter(hunter, victim, config, out HunterSnapshot? hunterSnapshot,
+                requireTargetReservation: friendlyShooterPositions == null))
         {
             return false;
         }
@@ -93,10 +94,97 @@ internal static class TacticalPositionFinder
                 return;
             }
 
+            foreach (GridPoint shooter in shooters)
+            {
+                if (ToGridPoint(cell) == shooter
+                    || !TacticalPositionScorer.HasSafeShotSpacing(ToGridPoint(cell), shooter, ToGridPoint(target)))
+                    return;
+            }
+
             float cover = retaliation > 0f ? CoverUtility.TotalSurroundingCoverScore(cell, map) : 0f;
             candidates.Add(new TacticalCellCandidate(ToGridPoint(cell), cover, true, true));
         }
     }
 
-    private static GridPoint ToGridPoint(IntVec3 cell) => new(cell.x, cell.z);
+    internal const float RallyArrivalRadius = 3f;
+    private const float RallyThreatClearance = 12f;
+
+    internal static bool TryFindRallyCell(Pawn victim, IReadOnlyList<Pawn> members, HuntingConfig config,
+        out IntVec3 rallyCell)
+    {
+        Map map = victim.Map;
+        IntVec3 target = victim.Position;
+        var pack = new List<GridPoint>();
+        AnimalThreatSnapshot threat = CombatSnapshotMapper.MapAnimal(victim, pack);
+        bool dangerous = !victim.Downed && (threat.BaseManhunterOnDamageChance > 0f || threat.IsScaria
+            || HuntingOrderMapComponent.IsTargetAggroed(victim));
+        float clearance = dangerous ? RallyThreatClearance + RallyArrivalRadius : RallyArrivalRadius + 1f;
+        float range = Math.Min(30f, MathF.BitDecrement(GenRadial.MaxRadialPatternRadius));
+        var context = new TacticalPositionContext(ToGridPoint(members[0].Position), ToGridPoint(target),
+            map.Size.x, map.Size.z, range, 0f, false, dangerous ? 1f : 0f, pack, Array.Empty<GridPoint>())
+        {
+            MinimumSafeDistance = clearance
+        };
+
+        rallyCell = IntVec3.Invalid;
+        float bestScore = float.NegativeInfinity;
+        int count = GenRadial.NumCellsInRadius(range);
+        int stride = Math.Max(1, count / MaxRadialSamples);
+        for (int i = 1; i < count; i += stride)
+        {
+            IntVec3 cell = target + GenRadial.RadialPattern[i];
+            GridPoint point = ToGridPoint(cell);
+            float score = TacticalPositionScorer.ScoreCell(new TacticalCellCandidate(point, 0f, true, true), context, config);
+            if (score <= bestScore || !cell.InBounds(map) || !cell.Standable(map))
+                continue;
+
+            if (dangerous && pack.Exists(member => member.DistanceSquaredTo(point) < clearance * clearance))
+                continue;
+
+            bool reachable = true;
+            foreach (Pawn member in members)
+            {
+                if (IsRallyDestination(cell, member, map))
+                    continue;
+                reachable = false;
+                break;
+            }
+
+            if (reachable)
+            {
+                bestScore = score;
+                rallyCell = cell;
+            }
+        }
+
+        return rallyCell.IsValid;
+    }
+
+    internal static bool TryFindRallyDestination(Pawn pawn, GridPoint rallyPoint, out IntVec3 destination)
+    {
+        Map map = pawn.Map;
+        var center = new IntVec3(rallyPoint.X, 0, rallyPoint.Z);
+        int count = GenRadial.NumCellsInRadius(RallyArrivalRadius);
+        for (int i = 0; i < count; i++)
+        {
+            IntVec3 cell = center + GenRadial.RadialPattern[i];
+            if (IsRallyDestination(cell, pawn, map) && cell.GetFirstPawn(map) is null)
+            {
+                destination = cell;
+                return true;
+            }
+        }
+
+        destination = IntVec3.Invalid;
+        return false;
+    }
+
+    private static bool IsRallyDestination(IntVec3 cell, Pawn pawn, Map map) =>
+        cell.InBounds(map) && cell.Standable(map) && cell.WalkableBy(map, pawn) && cell.InAllowedArea(pawn)
+        && !cell.Fogged(map) && !new TargetInfo(cell, map, false).IsBurning()
+        && !PawnUtility.KnownDangerAt(cell, map, pawn)
+        && map.pawnDestinationReservationManager.CanReserve(cell, pawn, false)
+        && pawn.CanReach(cell, PathEndMode.OnCell, Danger.Some);
+
+    internal static GridPoint ToGridPoint(IntVec3 cell) => new(cell.x, cell.z);
 }

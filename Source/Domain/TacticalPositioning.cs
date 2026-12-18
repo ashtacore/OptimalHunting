@@ -158,8 +158,7 @@ public static class TacticalPositionScorer
                 continue;
             }
 
-            if (IsInShotLine(shooter, target, shooter.DistanceTo(target), cell, distanceSquared)
-                || IsInShotLine(cell, target, distanceToTarget, shooter, distanceSquared))
+            if (!HasSafeShotSpacing(cell, shooter, target, distanceSquared, distanceToTarget))
             {
                 score -= 32f;
             }
@@ -167,6 +166,15 @@ public static class TacticalPositionScorer
 
         return score;
     }
+
+    internal static bool HasSafeShotSpacing(GridPoint cell, GridPoint shooter, GridPoint target) =>
+        HasSafeShotSpacing(cell, shooter, target, cell.DistanceSquaredTo(shooter), cell.DistanceTo(target));
+
+    private static bool HasSafeShotSpacing(GridPoint cell, GridPoint shooter, GridPoint target,
+        float separationSquared, float distanceToTarget) =>
+        separationSquared <= FriendlyFireRadius * FriendlyFireRadius
+        || (!IsInShotLine(shooter, target, shooter.DistanceTo(target), cell, separationSquared)
+            && !IsInShotLine(cell, target, distanceToTarget, shooter, separationSquared));
 
     private static bool IsInShotLine(GridPoint origin, GridPoint target, float shotLength, GridPoint ally,
         float distanceSquared)
