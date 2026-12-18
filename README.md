@@ -2,7 +2,7 @@
 
 **OptimalHunting** is a RimWorld 1.7 mod (`.NET 10`, Harmony 3) that upgrades hunting with smarter pawn positioning and risk-calibrated hunting groups.
 
-## Planned Features
+## Features
 
 - **Smarter Hunting AI**
   - Closes in tightly on zero-retaliation prey instead of taking low-accuracy max-range shots that trigger endless chases.
@@ -20,7 +20,8 @@
     - **Priority Hunt:** Immediately calls up the risk-formula hunting party (non-drafted, non-emergency pawns) to rally and hunt right away.
   - Wildlife tab and `Orders -> Hunt` default to **Auto Hunt** (configurable in Mod Settings).
 - **God-Mode Calibration Harness**
-  - Dev-mode tools to spawn controlled solo/pack test matchups and compare predicted success rates against real RimWorld 1.7 combat outcomes.
+  - Choose a solo or pack matchup and a hunter loadout in Dev Mode, or observe an existing hunt. Preset squads use the current hunting eligibility and melee safety settings.
+  - Summaries score resolved hunts and confirmed escapes. CSV exports also include excluded observations and the time of the primary kill when observed.
 - **Mod Compatibility**
   - Designed for clean coexistence with [PutInTheWork](https://github.com/ashtacore/PutInTheWork), [OptimalWeapons](https://github.com/ashtacore/OptimalWeapons), FSF Complex Jobs, and RimHUD.
 
@@ -29,8 +30,6 @@
 All roadmap milestones and tasks are tracked in [GitHub Issues](https://github.com/ashtacore/OptimalHunting/issues) and the [OptimalHunting Project Board](https://github.com/users/ashtacore/projects/9).
 
 ## Build and Test
-
-> Build targets (`Source/OptimalHunting.csproj` and `Tests/OptimalHunting.Tests.csproj`) are tracked in the initial foundation issue.
 
 Use the .NET 10 SDK, RimWorld 1.7, and Harmony 3 Workshop files:
 
