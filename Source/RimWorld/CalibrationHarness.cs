@@ -69,6 +69,12 @@ internal static class CalibrationHarness
             return;
         }
 
+        if (HuntingOrderMapComponent.IsTargetAggroed(animal))
+        {
+            Reject("Cannot start calibration tracking after the animal has already retaliated.");
+            return;
+        }
+
         var orders = map.GetComponent<HuntingOrderMapComponent>();
         var (prediction, hunters) = orders.PreviewCalibrationParty(animal);
         if (prediction == null || !tracker.StartTrial($"Selected: {animal.kindDef.label}", animal, hunters, prediction))

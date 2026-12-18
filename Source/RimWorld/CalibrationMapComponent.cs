@@ -22,7 +22,8 @@ public sealed class CalibrationMapComponent : MapComponent
         HuntRiskEstimate prediction)
     {
         if (!Prefs.DevMode || activeTrial != null || participatingHunters.Count == 0
-            || !CombatSnapshotMapper.IsHuntableAnimal(targetAnimal, map))
+            || !CombatSnapshotMapper.IsHuntableAnimal(targetAnimal, map)
+            || HuntingOrderMapComponent.IsTargetAggroed(targetAnimal))
             return false;
 
         var orders = map.GetComponent<HuntingOrderMapComponent>();
