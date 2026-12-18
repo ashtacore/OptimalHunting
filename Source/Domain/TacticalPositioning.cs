@@ -18,7 +18,8 @@ public readonly record struct GridPoint(int X, int Z)
 public sealed record TacticalPositionContext(
     GridPoint HunterPos, GridPoint TargetPos, int MapWidth, int MapHeight,
     float WeaponRange, float WeaponMinRange, bool IsMelee, float TargetRetaliationChance,
-    IReadOnlyList<GridPoint> NearbyPackPositions, IReadOnlyList<GridPoint> FriendlyShooterPositions)
+    IReadOnlyList<GridPoint> NearbyPackPositions, IReadOnlyList<GridPoint> FriendlyShooterPositions,
+    IReadOnlyList<GridPoint>? FriendlyMeleePositions = null)
 {
     public float MinimumSafeDistance { get; init; }
 }
@@ -68,7 +69,10 @@ public static class TacticalPositionScorer
         if (config.EnableMapEdgeHerding)
             score += 6f * EdgeAlignment(cell, context, distance);
 
-        return score + ScoreFriendlyFire(cell, target, distance, context.FriendlyShooterPositions);
+        score += ScoreFriendlyFire(cell, target, distance, context.FriendlyShooterPositions);
+        if (!context.IsMelee)
+            score += ScoreMeleeBlockers(cell, target, distance, context.FriendlyMeleePositions);
+        return score;
     }
 
     public static bool TrySelectBestPosition(IReadOnlyList<TacticalCellCandidate> candidates,
@@ -167,6 +171,23 @@ public static class TacticalPositionScorer
         return score;
     }
 
+    private static float ScoreMeleeBlockers(GridPoint cell, GridPoint target, float distanceToTarget,
+        IReadOnlyList<GridPoint>? blockers)
+    {
+        if (blockers == null)
+            return 0f;
+
+        for (int i = 0; i < blockers.Count; i++)
+        {
+            GridPoint blocker = blockers[i];
+            float separationSquared = cell.DistanceSquaredTo(blocker);
+            if (separationSquared > FriendlyFireRadius * FriendlyFireRadius
+                && IsInShotLine(cell, target, distanceToTarget, blocker, separationSquared, FriendlyFireRadius))
+                return -64f;
+        }
+        return 0f;
+    }
+
     internal static bool HasSafeShotSpacing(GridPoint cell, GridPoint shooter, GridPoint target) =>
         HasSafeShotSpacing(cell, shooter, target, cell.DistanceSquaredTo(shooter), cell.DistanceTo(target));
 
@@ -177,13 +198,13 @@ public static class TacticalPositionScorer
             && !IsInShotLine(cell, target, distanceToTarget, shooter, separationSquared));
 
     private static bool IsInShotLine(GridPoint origin, GridPoint target, float shotLength, GridPoint ally,
-        float distanceSquared)
+        float distanceSquared, float minimumAlong = 0f)
     {
         if (shotLength == 0f)
             return false;
 
         float along = Projection(origin, target, shotLength, ally);
-        return along > 0f && along <= shotLength && distanceSquared - along * along <= 1f;
+        return along > minimumAlong && along < shotLength - 0.5f && distanceSquared - along * along < 0.85f;
     }
 
     private static float Projection(GridPoint origin, GridPoint endpoint, float length, GridPoint cell) =>

@@ -15,9 +15,15 @@ public static class HuntingPartySelector
         HuntingConfig config, RiskModelTuning? tuning = null) =>
         SelectParty(animal, candidates, requestedCount, config.Normalized(), (tuning ?? RiskModelTuning.Default).Normalized());
 
+    internal static PartySelectionResult RestoreGroup(
+        AnimalThreatSnapshot animal, IReadOnlyList<HunterSnapshot> candidates,
+        IReadOnlyList<HunterSnapshot> runningHunters, int? requestedCount, HuntingConfig config) =>
+        SelectParty(animal, candidates, requestedCount, config.Normalized(), RiskModelTuning.Default.Normalized(),
+            runningHunters);
+
     private static PartySelectionResult SelectParty(
         AnimalThreatSnapshot animal, IReadOnlyList<HunterSnapshot> candidates, int? requestedCount,
-        HuntingConfig config, RiskModelTuning tuning)
+        HuntingConfig config, RiskModelTuning tuning, IReadOnlyList<HunterSnapshot>? runningHunters = null)
     {
         var party = new List<HunterSnapshot>();
         HuntRiskEstimate eligibleRisk = HuntRiskEvaluator.EvaluateParty(animal, party, config, tuning);
@@ -37,6 +43,14 @@ public static class HuntingPartySelector
         }
 
         rankedHunters.Sort(CompareHunters);
+        if (runningHunters is { Count: > 0 })
+        {
+            party.AddRange(runningHunters);
+            eligibleRisk = HuntRiskEvaluator.EvaluateParty(animal, party, config, tuning);
+            FillParty(animal, rankedHunters, party, requestedCount, config, tuning, ref eligibleRisk, party.Count);
+            return CreateResult(party, eligibleRisk, requestedCount);
+        }
+
         RankedHunter? bestSolo = null;
         foreach (RankedHunter candidate in rankedHunters)
         {
@@ -94,12 +108,25 @@ public static class HuntingPartySelector
             party.Add(pair.Partner.Hunter);
         }
 
-        while (party.Count >= 2 && (requestedCount is int count ? party.Count < count : !eligibleRisk.MeetsTargetThreshold))
+        if (party.Count >= 2)
+            FillParty(animal, rankedHunters, party, requestedCount, config, tuning, ref eligibleRisk, eligibleCount);
+        if (party.Count == 0 && bestSolo is { } single)
         {
-            if (FindPartner(animal, rankedHunters, party, config, tuning) is not { } next)
-            {
+            party.Add(single.Hunter);
+            eligibleRisk = single.Risk;
+        }
+
+        return CreateResult(party, eligibleRisk, requestedCount);
+    }
+
+    private static void FillParty(AnimalThreatSnapshot animal, List<RankedHunter> candidates,
+        List<HunterSnapshot> party, int? requestedCount, HuntingConfig config, RiskModelTuning tuning,
+        ref HuntRiskEstimate eligibleRisk, int eligibleCount)
+    {
+        while (party.Count < 2 || (requestedCount is int count ? party.Count < count : !eligibleRisk.MeetsTargetThreshold))
+        {
+            if (FindPartner(animal, candidates, party, config, tuning) is not { } next)
                 break;
-            }
 
             party.Add(next.Candidate.Hunter);
             if (next.IsEligible)
@@ -110,13 +137,6 @@ public static class HuntingPartySelector
         }
 
         party.RemoveRange(eligibleCount, party.Count - eligibleCount);
-        if (party.Count == 0 && bestSolo is { } single)
-        {
-            party.Add(single.Hunter);
-            eligibleRisk = single.Risk;
-        }
-
-        return CreateResult(party, eligibleRisk, requestedCount);
     }
 
     private static (RankedHunter Candidate, bool IsEligible)? FindPartner(

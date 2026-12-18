@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -24,11 +25,19 @@ public sealed class HuntingPartySnapshot
     public HuntOrderMode Mode { get; }
     public IReadOnlyList<int> AssignedHunterIds { get; }
     public IReadOnlySet<int> ArrivedHunterIds => arrived;
-    public GridPoint RallyCell { get; }
+    public GridPoint RallyCell { get; internal set; }
     public int? RallyStartTick { get; internal set; }
     public PartyPhase Phase { get; internal set; } = PartyPhase.Forming;
 
     internal void Arrive(int pawnId) => arrived.Add(pawnId);
+
+    internal void RevalidateArrivals(Predicate<int>? isStillAtRally)
+    {
+        if (isStillAtRally == null)
+            arrived.Clear();
+        else
+            arrived.RemoveWhere(id => !isStillAtRally(id));
+    }
 
     internal bool Remove(int pawnId)
     {
@@ -66,6 +75,16 @@ public sealed class HuntingPartyCoordinator
 
     public bool CanPawnJoinParty(int animalId, int pawnId) =>
         TryGetParty(animalId, out HuntingPartySnapshot? party) && party.AssignedHunterIds.Contains(pawnId);
+
+    public void UpdateRallyCell(int animalId, GridPoint newRallyCell, Predicate<int>? isStillAtRally = null)
+    {
+        if (!TryGetParty(animalId, out HuntingPartySnapshot? party)
+            || party.Phase is not (PartyPhase.Forming or PartyPhase.Rallying) || party.RallyCell == newRallyCell)
+            return;
+
+        party.RallyCell = newRallyCell;
+        party.RevalidateArrivals(isStillAtRally);
+    }
 
     public void NotifyMemberArrived(int animalId, int pawnId, int currentTick, HuntingConfig config)
     {

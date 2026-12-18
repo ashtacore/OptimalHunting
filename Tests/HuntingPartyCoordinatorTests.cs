@@ -12,6 +12,7 @@ internal static class HuntingPartyCoordinatorTests
     {
         WaitsForAllAssignedHunters();
         ReleasesAtTimeoutAfterFirstArrival();
+        RelocatingRallyKeepsTheOriginalTimeout();
         RetaliationReleasesHuntersImmediately();
         InterruptedMemberReleasesRemainingHunters();
         RejectsUnassignedHunters();
@@ -56,6 +57,22 @@ internal static class HuntingPartyCoordinatorTests
         Require(coordinator.ShouldEngage(Animal, 10, Config, true)
             && coordinator.ShouldEngage(Animal, 11, Config, false),
             "Observing a hostile target must release a forming party and keep it engaged");
+    }
+
+    private static void RelocatingRallyKeepsTheOriginalTimeout()
+    {
+        HuntingPartyCoordinator coordinator = CreateParty(First, Second, 40);
+        coordinator.NotifyMemberArrived(Animal, First, 100, Config);
+        coordinator.NotifyMemberArrived(Animal, Second, 150, Config);
+        GridPoint destination = new(5, 3);
+        coordinator.UpdateRallyCell(Animal, destination, id => id == Second);
+
+        Require(coordinator.TryGetParty(Animal, out var party) && party.RallyCell == destination
+            && party.RallyStartTick == 100 && party.ArrivedHunterIds.SetEquals(new[] { Second }),
+            "Relocation updates the rally cell and drops stale arrivals while keeping the original rally clock");
+        Require(!coordinator.ShouldEngage(Animal, 699, Config, false)
+            && coordinator.ShouldEngage(Animal, 700, Config, false),
+            "Relocation preserves the original engagement timeout");
     }
 
     private static void InterruptedMemberReleasesRemainingHunters()

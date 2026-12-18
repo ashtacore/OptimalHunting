@@ -15,10 +15,13 @@ internal static class GroupHuntingPatches
         private static bool Prefix(Pawn pawn, Thing t, bool forced, ref bool __result)
         {
             if (t is not Pawn victim || pawn.Map?.GetComponent<HuntingOrderMapComponent>() is not { } component
-                || !component.OverridesVanillaHunt(victim))
+                || !component.TryGetManagedHunt(victim, out int? soloHunterId))
                 return true;
 
-            __result = component.TryCanPawnJoinGroupHunt(pawn, victim, forced);
+            if (soloHunterId == pawn.thingIDNumber)
+                return true;
+
+            __result = !soloHunterId.HasValue && component.TryCanPawnJoinGroupHunt(pawn, victim, forced);
             return false;
         }
     }
@@ -31,10 +34,13 @@ internal static class GroupHuntingPatches
         private static bool Prefix(Pawn pawn, Thing t, bool forced, ref Job? __result)
         {
             if (t is not Pawn victim || pawn.Map?.GetComponent<HuntingOrderMapComponent>() is not { } component
-                || !component.OverridesVanillaHunt(victim))
+                || !component.TryGetManagedHunt(victim, out int? soloHunterId))
                 return true;
 
-            __result = component.TryCanPawnJoinGroupHunt(pawn, victim, forced)
+            if (soloHunterId == pawn.thingIDNumber)
+                return true;
+
+            __result = !soloHunterId.HasValue && component.TryCanPawnJoinGroupHunt(pawn, victim, forced)
                 ? HuntingOrderMapComponent.MakeGroupJob(victim)
                 : null;
             return false;
@@ -50,7 +56,7 @@ internal static class GroupHuntingPatches
         {
             Pawn animal = __instance.pawn;
             if (__runOriginal && HuntingOrderMapComponent.IsTargetAggroed(animal))
-                animal.Map?.GetComponent<HuntingOrderMapComponent>()?.NotifyTargetAggroed(animal);
+                animal.Map?.GetComponent<HuntingOrderMapComponent>()?.NotifyAnimalAggroed(animal);
         }
     }
 }

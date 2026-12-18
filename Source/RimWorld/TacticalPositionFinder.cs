@@ -14,12 +14,14 @@ internal static class TacticalPositionFinder
     private const float DeathExplosionStandoff = 6.5f;
 
     public static bool TryFindTacticalPosition(Pawn hunter, Pawn victim, Verb attackVerb, HuntingConfig config,
-        IReadOnlyList<IntVec3>? friendlyShooterPositions, out IntVec3 bestCell) =>
+        IReadOnlyList<GridPoint> friendlyShooterPositions, IReadOnlyList<GridPoint> friendlyMeleePositions,
+        out IntVec3 bestCell) =>
         TryFindTacticalPosition(hunter, victim, attackVerb, config, friendlyShooterPositions,
-            attackVerb.EffectiveRange, out bestCell);
+            attackVerb.EffectiveRange, out bestCell, friendlyMeleePositions);
 
     internal static bool TryFindTacticalPosition(Pawn hunter, Pawn victim, Verb attackVerb, HuntingConfig config,
-        IReadOnlyList<IntVec3>? friendlyShooterPositions, float maxRangeFromTarget, out IntVec3 bestCell)
+        IReadOnlyList<GridPoint>? friendlyShooterPositions, float maxRangeFromTarget, out IntVec3 bestCell,
+        IReadOnlyList<GridPoint>? friendlyMeleePositions = null)
     {
         bestCell = IntVec3.Invalid;
         if (hunter.Map is not { } map || !CombatSnapshotMapper.IsHuntableAnimal(victim, map))
@@ -46,18 +48,12 @@ internal static class TacticalPositionFinder
         float retaliation = victim.Downed ? 0f
             : HuntRiskEvaluator.ComputePerHitRetaliationChance(threat, hunterSnapshot, range);
 
-        GridPoint[] shooters = Array.Empty<GridPoint>();
-        if (friendlyShooterPositions is { Count: > 0 })
-        {
-            shooters = new GridPoint[friendlyShooterPositions.Count];
-            for (int i = 0; i < shooters.Length; i++)
-                shooters[i] = ToGridPoint(friendlyShooterPositions[i]);
-        }
+        IReadOnlyList<GridPoint> shooters = friendlyShooterPositions ?? Array.Empty<GridPoint>();
 
         IntVec3 target = victim.Position;
         var context = new TacticalPositionContext(ToGridPoint(hunter.Position), ToGridPoint(target),
             map.Size.x, map.Size.z, range, weaponMinRange, isMelee, retaliation,
-            (IReadOnlyList<GridPoint>?)pack ?? Array.Empty<GridPoint>(), shooters)
+            (IReadOnlyList<GridPoint>?)pack ?? Array.Empty<GridPoint>(), shooters, friendlyMeleePositions)
         {
             MinimumSafeDistance = minimumSafeDistance
         };
@@ -94,8 +90,9 @@ internal static class TacticalPositionFinder
                 return;
             }
 
-            foreach (GridPoint shooter in shooters)
+            for (int i = 0; i < shooters.Count; i++)
             {
+                GridPoint shooter = shooters[i];
                 if (ToGridPoint(cell) == shooter
                     || !TacticalPositionScorer.HasSafeShotSpacing(ToGridPoint(cell), shooter, ToGridPoint(target)))
                     return;
@@ -110,17 +107,25 @@ internal static class TacticalPositionFinder
     private const float RallyThreatClearance = 12f;
 
     internal static bool TryFindRallyCell(Pawn victim, IReadOnlyList<Pawn> members, HuntingConfig config,
-        out IntVec3 rallyCell)
+        out IntVec3 rallyCell, GridPoint? currentRallyCell = null)
     {
         Map map = victim.Map;
         IntVec3 target = victim.Position;
         var pack = new List<GridPoint>();
         AnimalThreatSnapshot threat = CombatSnapshotMapper.MapAnimal(victim, pack);
-        bool dangerous = !victim.Downed && (threat.BaseManhunterOnDamageChance > 0f || threat.IsScaria
-            || HuntingOrderMapComponent.IsTargetAggroed(victim));
-        float clearance = dangerous ? RallyThreatClearance + RallyArrivalRadius : RallyArrivalRadius + 1f;
+        bool retaliatory = threat.BaseManhunterOnDamageChance > 0f || threat.IsScaria;
+        bool dangerous = !victim.Downed && retaliatory;
+        float packClearance = RallyThreatClearance + RallyArrivalRadius;
+        float clearance = dangerous ? packClearance : RallyArrivalRadius + 1f;
+        GridPoint targetPoint = ToGridPoint(target);
+        if (currentRallyCell is { } current && HasClearance(current))
+        {
+            rallyCell = new IntVec3(current.X, target.y, current.Z);
+            return true;
+        }
+
         float range = Math.Min(30f, MathF.BitDecrement(GenRadial.MaxRadialPatternRadius));
-        var context = new TacticalPositionContext(ToGridPoint(members[0].Position), ToGridPoint(target),
+        var context = new TacticalPositionContext(ToGridPoint(members[0].Position), targetPoint,
             map.Size.x, map.Size.z, range, 0f, false, dangerous ? 1f : 0f, pack, Array.Empty<GridPoint>())
         {
             MinimumSafeDistance = clearance
@@ -138,7 +143,7 @@ internal static class TacticalPositionFinder
             if (score <= bestScore || !cell.InBounds(map) || !cell.Standable(map))
                 continue;
 
-            if (dangerous && pack.Exists(member => member.DistanceSquaredTo(point) < clearance * clearance))
+            if (!HasClearance(point))
                 continue;
 
             bool reachable = true;
@@ -158,6 +163,22 @@ internal static class TacticalPositionFinder
         }
 
         return rallyCell.IsValid;
+
+        bool HasClearance(GridPoint point)
+        {
+            if (point.DistanceSquaredTo(targetPoint) < clearance * clearance)
+                return false;
+
+            if (retaliatory)
+            {
+                foreach (GridPoint member in pack)
+                {
+                    if (member.DistanceSquaredTo(point) < packClearance * packClearance)
+                        return false;
+                }
+            }
+            return true;
+        }
     }
 
     internal static bool TryFindRallyDestination(Pawn pawn, GridPoint rallyPoint, out IntVec3 destination)

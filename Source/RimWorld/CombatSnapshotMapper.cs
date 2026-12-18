@@ -26,9 +26,7 @@ internal static class CombatSnapshotMapper
         Map map = animal.Map;
         foreach (Thing thing in map.listerThings.ThingsOfDef(animal.def))
         {
-            if (thing is Pawn member && member != animal && !member.Downed
-                && IsHuntableAnimal(member, map)
-                && member.Position.DistanceToSquared(animal.Position) <= PackRadius * PackRadius)
+            if (thing is Pawn member && IsNearbyPackMember(member, animal, map))
             {
                 pack.Add(MapPackMember(member));
                 packPositions?.Add(new GridPoint(member.Position.x, member.Position.z));
@@ -40,6 +38,10 @@ internal static class CombatSnapshotMapper
             PawnUtility.GetManhunterOnDamageChance(animal.def),
             animal.health.hediffSet.HasHediff(HediffDefOf.Scaria), pack.Count, threat.IsSharpDamage, pack);
     }
+
+    internal static bool IsNearbyPackMember(Pawn member, Pawn animal, Map map) =>
+        member != animal && !member.Downed && IsHuntableAnimal(member, map)
+        && member.Position.DistanceToSquared(animal.Position) <= PackRadius * PackRadius;
 
     public static PackMemberThreatSnapshot MapPackMember(Pawn animal)
     {

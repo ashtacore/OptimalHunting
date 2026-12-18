@@ -22,12 +22,18 @@ public sealed class JobDriver_GroupHunt : JobDriver
     private Toil? collectCorpse;
     private int nextDecisionTick;
     private int? rallyAttemptStartTick;
-    private int? engagementStartTick;
+    private int engagementStartTick = -1;
     private int? executionStartTick;
 
     private Pawn? Victim => job.GetTarget(VictimIndex).Pawn;
 
     public override bool TryMakePreToilReservations(bool errorOnFailed) => true;
+
+    public override void ExposeData()
+    {
+        base.ExposeData();
+        Scribe_Values.Look(ref engagementStartTick, "engagementStartTick", -1);
+    }
 
     protected override IEnumerable<Toil> MakeNewToils()
     {
@@ -82,9 +88,7 @@ public sealed class JobDriver_GroupHunt : JobDriver
                 return;
             }
 
-            if (pawn.Position.InAllowedArea(pawn)
-                && TacticalPositionFinder.ToGridPoint(pawn.Position).DistanceSquaredTo(party.RallyCell)
-                    <= TacticalPositionFinder.RallyArrivalRadius * TacticalPositionFinder.RallyArrivalRadius)
+            if (HuntingOrderMapComponent.IsAtRally(pawn, party.RallyCell))
             {
                 pawn.pather.StopDead();
                 component.NotifyMemberArrived(victim.thingIDNumber, pawn, config);
@@ -96,8 +100,20 @@ public sealed class JobDriver_GroupHunt : JobDriver
                 return;
             }
 
-            if (party.ArrivedHunterIds.Contains(pawn.thingIDNumber) || pawn.pather.Moving)
+            if (party.ArrivedHunterIds.Contains(pawn.thingIDNumber))
                 return;
+
+            if (pawn.pather.Moving)
+            {
+                if (pawn.pather.Destination.IsValid
+                    && TacticalPositionFinder.ToGridPoint(pawn.pather.Destination.Cell).DistanceSquaredTo(party.RallyCell)
+                        <= TacticalPositionFinder.RallyArrivalRadius * TacticalPositionFinder.RallyArrivalRadius)
+                    return;
+
+                pawn.pather.StopDead();
+                Map.pawnDestinationReservationManager.ReleaseClaimedBy(pawn, job);
+            }
+
             if (TacticalPositionFinder.TryFindRallyDestination(pawn, party.RallyCell, out IntVec3 destination))
                 MoveTo(destination);
             else if (party.ArrivedHunterIds.Count == 0 && now - rallyAttemptStartTick.Value >= config.RallyTimeoutTicks)
@@ -212,6 +228,12 @@ public sealed class JobDriver_GroupHunt : JobDriver
             return false;
         }
 
+        if (engagementStartTick >= 0 && Find.TickManager.TicksGame - engagementStartTick >= MaxHuntTicks)
+        {
+            EndJobWith(JobCondition.Incompletable);
+            return false;
+        }
+
         BindParty(victim);
         party = component?.GetPartyForJob(victim);
         if (party == null || party != binding || !party.AssignedHunterIds.Contains(pawn.thingIDNumber))
@@ -233,13 +255,9 @@ public sealed class JobDriver_GroupHunt : JobDriver
             return false;
         }
 
-        int now = Find.TickManager.TicksGame;
-        engagementStartTick ??= now;
-        if (now - engagementStartTick.Value < MaxHuntTicks)
-            return true;
-
-        EndJobWith(JobCondition.Incompletable);
-        return false;
+        if (engagementStartTick < 0)
+            engagementStartTick = Find.TickManager.TicksGame;
+        return true;
     }
 
     private static bool CanExecute(Pawn victim) =>
@@ -270,8 +288,8 @@ public sealed class JobDriver_GroupHunt : JobDriver
         if (pawn.pather.Moving || pawn.equipment.PrimaryEq?.PrimaryVerb is not { } verb)
             return;
 
-        IReadOnlyList<IntVec3> allies = component!.GetAlliedShooterPositions(victim.thingIDNumber, pawn);
-        if (!TacticalPositionFinder.TryFindTacticalPosition(pawn, victim, verb, config, allies, out IntVec3 cell))
+        var (shooters, melee) = component!.GetAlliedPositions(victim, pawn);
+        if (!TacticalPositionFinder.TryFindTacticalPosition(pawn, victim, verb, config, shooters, melee, out IntVec3 cell))
         {
             nextDecisionTick = now + 3 * DecisionInterval;
             return;

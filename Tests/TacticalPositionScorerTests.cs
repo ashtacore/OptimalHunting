@@ -18,6 +18,7 @@ internal static class TacticalPositionScorerTests
         PackAvoidancePrefersTheClearFlank();
         ShootersKeepNearbyAlliesOutOfTheShotLine();
         ShootersAvoidAimingThroughAllies();
+        ShootersChooseAClearFlankAroundMeleeBlockers();
         InvalidCellsAreRejectedAndTiesAreDeterministic();
     }
 
@@ -104,6 +105,24 @@ internal static class TacticalPositionScorerTests
         };
         ExpectPreference(Cell(50, 66), Cell(34, 50), context, NeutralConfig,
             "An equally distant clear flank beats shooting through an ally six tiles downrange");
+    }
+
+    private static void ShootersChooseAClearFlankAroundMeleeBlockers()
+    {
+        GridPoint blocked = new(34, 50);
+        GridPoint clearFlank = new(50, 66);
+        TacticalPositionContext context = Context(new GridPoint(50, 50), retaliation: 0.2f) with
+        {
+            HunterPos = blocked,
+            FriendlyMeleePositions = new[] { new GridPoint(49, 50) }
+        };
+        TacticalCellCandidate[] candidates = { Cell(blocked.X, blocked.Z), Cell(clearFlank.X, clearFlank.Z) };
+        Check(TacticalPositionScorer.TrySelectBestPosition(candidates, context, NeutralConfig, out GridPoint best)
+            && best == clearFlank, "A clear flank beats firing through a distant melee blocker");
+
+        Check(TacticalPositionScorer.TrySelectBestPosition(candidates,
+                context with { FriendlyMeleePositions = new[] { new GridPoint(39, 50) } }, NeutralConfig, out best)
+            && best == blocked, "A melee ally within the five-tile safe radius does not penalize the shot");
     }
 
     private static void InvalidCellsAreRejectedAndTiesAreDeterministic()

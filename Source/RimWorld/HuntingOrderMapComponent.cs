@@ -17,7 +17,8 @@ public sealed class HuntingOrderMapComponent : MapComponent
     private readonly HuntingPartyCoordinator parties = new();
     private readonly Dictionary<int, PartyPlan> plans = new();
     private readonly HashSet<int> partiesToRestore = new();
-    private readonly List<IntVec3> alliedShooterPositions = new();
+    private readonly List<GridPoint> alliedShooterPositions = new();
+    private readonly List<GridPoint> alliedMeleePositions = new();
     private readonly HashSet<int> validAnimalIds = new();
     private List<SavedOrder>? savedOrders;
     private int? changingDesignationFor;
@@ -72,7 +73,7 @@ public sealed class HuntingOrderMapComponent : MapComponent
         HuntingConfig config = Config;
         orders.OnExternalHuntDesignated(animal.thingIDNumber, config.DefaultHuntMode);
         if (TryGetOrder(animal, out HuntOrder? order))
-            ShowPartyForecast(animal, order, EnsurePartyPlan(animal, order), config);
+            ShowPartyForecast(animal, order, EnsurePartyPlan(animal, order).Selection, config);
     }
 
     internal void OnExternalHuntRemoved(Pawn animal)
@@ -109,6 +110,7 @@ public sealed class HuntingOrderMapComponent : MapComponent
             plans.Clear();
             partiesToRestore.Clear();
             alliedShooterPositions.Clear();
+            alliedMeleePositions.Clear();
             if (savedOrders == null)
                 return;
 
@@ -182,7 +184,7 @@ public sealed class HuntingOrderMapComponent : MapComponent
         {
             PartySelectionResult result = order.Mode == HuntOrderMode.Priority
                 ? DispatchPriorityHunt(animal, order)
-                : EnsurePartyPlan(animal, order);
+                : EnsurePartyPlan(animal, order).Selection;
             ShowPartyForecast(animal, order, result, Config);
         }
     }
@@ -209,38 +211,39 @@ public sealed class HuntingOrderMapComponent : MapComponent
         }
     }
 
-    internal PartySelectionResult EnsurePartyPlan(Pawn animal, HuntOrder order)
+    private PartyPlan EnsurePartyPlan(Pawn animal, HuntOrder order)
     {
         int now = Find.TickManager.TicksGame;
         int animalId = order.AnimalId;
         if (partiesToRestore.Remove(animalId))
-        {
-            PartyPlan? restored = RestoreParty(animal, order, now);
-            if (restored != null)
-                return restored.Selection;
-        }
+            return BuildPartyPlan(animal, order, now, forPriorityCallup: false, restoring: true);
 
         if (plans.TryGetValue(animalId, out PartyPlan? plan))
         {
             if (now < plan.RefreshTick)
-                return plan.Selection;
+                return plan;
 
-            // Keep live assignments and the rally clock intact while their jobs are running.
-            if (parties.TryGetParty(animalId, out HuntingPartySnapshot? party) && HasActiveMember(party, plan, animal))
+            if (RefreshActiveParty(animal, plan, now))
+                return plan;
+
+            if (plan.Members.Count == 1 && plan.Members[0].CurJob is { } job
+                && job.def == JobDefOf.Hunt && job.targetA.Pawn == animal)
             {
                 plan.RefreshTick = now + PartyPlanInterval;
-                return plan.Selection;
+                return plan;
             }
         }
 
-        return BuildPartyPlan(animal, order, now, forPriorityCallup: false).Selection;
+        return BuildPartyPlan(animal, order, now, forPriorityCallup: false);
     }
 
-    private PartyPlan BuildPartyPlan(Pawn animal, HuntOrder order, int now, bool forPriorityCallup)
+    private PartyPlan BuildPartyPlan(Pawn animal, HuntOrder order, int now, bool forPriorityCallup,
+        bool restoring = false)
     {
         HuntingConfig config = Config;
         AnimalThreatSnapshot threat = CombatSnapshotMapper.MapAnimal(animal);
         var candidates = new List<HunterSnapshot>();
+        var runningHunters = new List<HunterSnapshot>();
         var pawns = new Dictionary<int, Pawn>();
         foreach (Pawn pawn in map.mapPawns.FreeColonistsSpawned)
         {
@@ -248,8 +251,9 @@ public sealed class HuntingOrderMapComponent : MapComponent
                 && (current.def == JobDefOf.Hunt || current.def == OptimalHuntingDefOf.OptimalHunting_GroupHunt))
                 continue;
 
+            bool running = restoring && IsWorkingGroupHunt(pawn, animal);
             if (!CombatSnapshotMapper.TryMapHunter(pawn, animal, config, out HunterSnapshot? hunter,
-                forPriorityCallup: forPriorityCallup)
+                requireTargetReservation: !running, forPriorityCallup: forPriorityCallup)
                 || (hunter.IsMelee && animal.RaceProps.DeathActionWorker?.DangerousInMelee == true))
             {
                 continue;
@@ -257,12 +261,17 @@ public sealed class HuntingOrderMapComponent : MapComponent
 
             candidates.Add(hunter);
             pawns.Add(hunter.PawnId, pawn);
+            if (running)
+                runningHunters.Add(hunter);
         }
 
         int? requestedCount = order.Mode == HuntOrderMode.Solo ? 1 : order.RequestedHunterCount;
-        PartySelectionResult result = requestedCount is int count
-            ? HuntingPartySelector.SelectFixedCountParty(threat, candidates, count, config)
-            : HuntingPartySelector.SelectAutoParty(threat, candidates, config);
+        bool restoringGroup = runningHunters.Count > 0 && requestedCount != 1;
+        PartySelectionResult result = restoringGroup
+            ? HuntingPartySelector.RestoreGroup(threat, candidates, runningHunters, requestedCount, config)
+            : requestedCount is int count
+                ? HuntingPartySelector.SelectFixedCountParty(threat, candidates, count, config)
+                : HuntingPartySelector.SelectAutoParty(threat, candidates, config);
 
         var members = new List<Pawn>(result.SelectedHunterIds.Count);
         foreach (int id in result.SelectedHunterIds)
@@ -272,59 +281,34 @@ public sealed class HuntingOrderMapComponent : MapComponent
         if (members.Count >= 2)
             CreateParty(animal, order, result.SelectedHunterIds, members, now, config);
 
-        var plan = new PartyPlan(result, members, now + PartyPlanInterval);
-        plans[order.AnimalId] = plan;
-        return plan;
-    }
-
-    private PartyPlan? RestoreParty(Pawn animal, HuntOrder order, int now)
-    {
-        HuntingConfig config = Config;
-        var hunters = new List<HunterSnapshot>();
-        var members = new List<Pawn>();
-        var ids = new List<int>();
-        foreach (Pawn pawn in map.mapPawns.FreeColonistsSpawned)
+        var plan = new PartyPlan(result, members, now + PartyPlanInterval)
         {
-            if (!IsWorkingGroupHunt(pawn, animal) || !CombatSnapshotMapper.TryMapHunter(pawn, animal, config,
-                out HunterSnapshot? hunter, requireTargetReservation: false))
-                continue;
-
-            hunters.Add(hunter);
-            members.Add(pawn);
-            ids.Add(hunter.PawnId);
-        }
-
-        if (members.Count == 0 || !CreateParty(animal, order, ids, members, now, config))
-            return null;
-
-        HuntRiskEstimate risk = HuntRiskEvaluator.Evaluate(CombatSnapshotMapper.MapAnimal(animal), hunters, config);
-        var selection = new PartySelectionResult(ids, risk, risk.MeetsTargetThreshold, order.RequestedHunterCount,
-            ids.Count < order.RequestedHunterCount.GetValueOrDefault());
-        var plan = new PartyPlan(selection, members, now + PartyPlanInterval);
+            SoloHunterId = members.Count == 1 && !restoringGroup ? members[0].thingIDNumber : null
+        };
         plans[order.AnimalId] = plan;
-        if (parties.TryGetParty(order.AnimalId, out HuntingPartySnapshot? party))
+        if (runningHunters.Count > 0 && parties.TryGetParty(order.AnimalId, out HuntingPartySnapshot? party))
         {
-            foreach (Pawn member in members)
+            foreach (HunterSnapshot hunter in runningHunters)
             {
-                if (member.jobs.curDriver is JobDriver_GroupHunt driver)
+                if (party.AssignedHunterIds.Contains(hunter.PawnId)
+                    && pawns[hunter.PawnId].jobs.curDriver is JobDriver_GroupHunt driver)
                     driver.BindRestoredParty(this, party);
             }
         }
         return plan;
     }
 
-    private bool CreateParty(Pawn animal, HuntOrder order, IReadOnlyList<int> ids, List<Pawn> members, int now,
+    private void CreateParty(Pawn animal, HuntOrder order, IReadOnlyList<int> ids, List<Pawn> members, int now,
         HuntingConfig config)
     {
-        bool aggroed = IsTargetAggroed(animal);
+        bool aggroed = IsTargetOrPackAggroed(animal);
         IntVec3 rallyCell = animal.Position;
         if (!aggroed && !TacticalPositionFinder.TryFindRallyCell(animal, members, config, out rallyCell))
-            return false;
+            return;
 
         parties.CreateOrUpdateParty(order.AnimalId, order.Mode, ids, TacticalPositionFinder.ToGridPoint(rallyCell), now);
         if (aggroed)
             NotifyTargetAggroed(animal);
-        return true;
     }
 
     private PartySelectionResult DispatchPriorityHunt(Pawn animal, HuntOrder order)
@@ -364,20 +348,21 @@ public sealed class HuntingOrderMapComponent : MapComponent
         return plan.Selection;
     }
 
-    internal bool OverridesVanillaHunt(Pawn animal)
+    internal bool TryGetManagedHunt(Pawn animal, out int? soloHunterId)
     {
+        soloHunterId = null;
         if (!CombatSnapshotMapper.IsHuntableAnimal(animal, map)
             || !TryGetOrder(animal, out HuntOrder? order) || order.Mode == HuntOrderMode.Solo)
             return false;
 
-        PartySelectionResult selection = EnsurePartyPlan(animal, order);
-        return selection.SelectedHunterIds.Count != 1 || parties.TryGetParty(order.AnimalId, out _);
+        soloHunterId = EnsurePartyPlan(animal, order).SoloHunterId;
+        return true;
     }
 
     internal bool TryCanPawnJoinGroupHunt(Pawn hunter, Pawn animal, bool forced)
     {
         int animalId = animal.thingIDNumber;
-        if (!parties.CanPawnJoinParty(animalId, hunter.thingIDNumber)
+        if (forced || !parties.CanPawnJoinParty(animalId, hunter.thingIDNumber)
             || map.designationManager.DesignationOn(animal, DesignationDefOf.Hunt) == null)
             return false;
 
@@ -399,10 +384,15 @@ public sealed class HuntingOrderMapComponent : MapComponent
         var otherHunters = new List<HunterSnapshot>(party.AssignedHunterIds.Count - 1);
         foreach (Pawn member in plan.Members)
         {
-            if (member != hunter && party.AssignedHunterIds.Contains(member.thingIDNumber)
-                && (!activeMembersOnly || IsWorkingGroupHunt(member, animal))
-                && CombatSnapshotMapper.TryMapHunter(member, animal, config, out HunterSnapshot? ally,
+            int memberId = member.thingIDNumber;
+            if (member == hunter || !party.AssignedHunterIds.Contains(memberId)
+                || (activeMembersOnly && !IsWorkingGroupHunt(member, animal))
+                || !CombatSnapshotMapper.TryMapHunter(member, animal, config, out HunterSnapshot? ally,
                     requireTargetReservation: false))
+                continue;
+
+            bool arrived = party.ArrivedHunterIds.Contains(memberId) && IsAtRally(member, party.RallyCell);
+            if (!activeMembersOnly || arrived || CanEngageFromCurrentPosition(member, animal, ally.IsMelee))
                 otherHunters.Add(ally);
         }
 
@@ -411,6 +401,14 @@ public sealed class HuntingOrderMapComponent : MapComponent
             ? HuntRiskEvaluator.IsMeleeHunterSafeForSolo(threat, snapshot, config)
             : HuntRiskEvaluator.IsMeleeHunterSafeForGroup(threat, snapshot, otherHunters, config);
     }
+
+    internal static bool IsAtRally(Pawn pawn, GridPoint rallyCell) =>
+        pawn.Position.InAllowedArea(pawn) && TacticalPositionFinder.ToGridPoint(pawn.Position).DistanceSquaredTo(rallyCell)
+            <= TacticalPositionFinder.RallyArrivalRadius * TacticalPositionFinder.RallyArrivalRadius;
+
+    private static bool CanEngageFromCurrentPosition(Pawn pawn, Pawn animal, bool isMelee) =>
+        isMelee ? pawn.CanReachImmediate(animal, PathEndMode.Touch)
+            : pawn.equipment.PrimaryEq?.PrimaryVerb?.CanHitTarget(animal) == true;
 
     internal static Job MakeGroupJob(Pawn animal)
     {
@@ -423,6 +421,10 @@ public sealed class HuntingOrderMapComponent : MapComponent
     {
         if (partiesToRestore.Contains(animal.thingIDNumber) && TryGetOrder(animal, out HuntOrder? order))
             EnsurePartyPlan(animal, order);
+
+        int now = Find.TickManager.TicksGame;
+        if (plans.TryGetValue(animal.thingIDNumber, out PartyPlan? plan) && now >= plan.RefreshTick)
+            RefreshActiveParty(animal, plan, now);
 
         return parties.TryGetParty(animal.thingIDNumber, out HuntingPartySnapshot? party) ? party : null;
     }
@@ -448,27 +450,87 @@ public sealed class HuntingOrderMapComponent : MapComponent
     internal static bool IsTargetAggroed(Pawn animal) =>
         animal.InAggroMentalState || animal.HostileTo(Faction.OfPlayer);
 
-    internal IReadOnlyList<IntVec3> GetAlliedShooterPositions(int animalId, Pawn excludePawn)
+    internal void NotifyAnimalAggroed(Pawn animal)
+    {
+        NotifyTargetAggroed(animal);
+        foreach (Thing thing in map.listerThings.ThingsOfDef(animal.def))
+        {
+            if (thing is Pawn target && CombatSnapshotMapper.IsNearbyPackMember(target, animal, map))
+                NotifyTargetAggroed(target);
+        }
+    }
+
+    private bool IsTargetOrPackAggroed(Pawn animal)
+    {
+        if (IsTargetAggroed(animal))
+            return true;
+
+        foreach (Thing thing in map.listerThings.ThingsOfDef(animal.def))
+        {
+            if (thing is Pawn member && CombatSnapshotMapper.IsNearbyPackMember(member, animal, map)
+                && IsTargetAggroed(member))
+                return true;
+        }
+        return false;
+    }
+
+    private bool RefreshActiveParty(Pawn animal, PartyPlan plan, int now)
+    {
+        int animalId = animal.thingIDNumber;
+        if (!parties.TryGetParty(animalId, out HuntingPartySnapshot? party))
+            return false;
+        if (!HasActiveMember(party, plan, animal))
+            return false;
+
+        plan.RefreshTick = now + PartyPlanInterval;
+        if (party.Phase is PartyPhase.Forming or PartyPhase.Rallying)
+        {
+            if (IsTargetOrPackAggroed(animal))
+                NotifyTargetAggroed(animal);
+            else
+            {
+                List<Pawn> members = plan.Members.FindAll(member => party.AssignedHunterIds.Contains(member.thingIDNumber));
+                if (TacticalPositionFinder.TryFindRallyCell(animal, members, Config, out IntVec3 rallyCell, party.RallyCell))
+                {
+                    GridPoint rallyPoint = TacticalPositionFinder.ToGridPoint(rallyCell);
+                    parties.UpdateRallyCell(animalId, rallyPoint,
+                        id => members.Exists(member => member.thingIDNumber == id && IsAtRally(member, rallyPoint)));
+                }
+                else
+                    parties.ClearParty(animalId);
+            }
+        }
+        return true;
+    }
+
+    internal (IReadOnlyList<GridPoint> Shooters, IReadOnlyList<GridPoint> Melee) GetAlliedPositions(
+        Pawn animal, Pawn excludePawn)
     {
         alliedShooterPositions.Clear();
+        alliedMeleePositions.Clear();
+        int animalId = animal.thingIDNumber;
         if (parties.TryGetParty(animalId, out HuntingPartySnapshot? party)
             && plans.TryGetValue(animalId, out PartyPlan? plan))
         {
             foreach (Pawn member in plan.Members)
             {
                 if (member != excludePawn && member.Spawned && !member.Downed && !member.Drafted
-                    && member.Map == map && member.equipment?.Primary?.def.IsRangedWeapon == true
+                    && !member.InMentalState && member.Map == map
+                    && member.equipment?.Primary?.def is { IsWeapon: true } weapon
                     && party.AssignedHunterIds.Contains(member.thingIDNumber)
-                    && member.CurJob is { } job && job.def == OptimalHuntingDefOf.OptimalHunting_GroupHunt
-                    && job.targetA.Pawn?.thingIDNumber == animalId)
-                    alliedShooterPositions.Add(member.Position);
+                    && IsWorkingGroupHunt(member, animal))
+                {
+                    List<GridPoint> positions = weapon.IsRangedWeapon ? alliedShooterPositions : alliedMeleePositions;
+                    positions.Add(TacticalPositionFinder.ToGridPoint(member.Position));
+                }
             }
         }
-        return alliedShooterPositions;
+        return (alliedShooterPositions, alliedMeleePositions);
     }
 
     private static bool IsWorkingGroupHunt(Pawn pawn, Pawn animal) =>
-        pawn.CurJob is { } job && job.def == OptimalHuntingDefOf.OptimalHunting_GroupHunt && job.targetA.Pawn == animal;
+        pawn.CurJob is { playerForced: false } job && job.def == OptimalHuntingDefOf.OptimalHunting_GroupHunt
+        && job.targetA.Pawn == animal;
 
     private static bool HasActiveMember(HuntingPartySnapshot party, PartyPlan plan, Pawn animal)
     {
@@ -514,6 +576,7 @@ public sealed class HuntingOrderMapComponent : MapComponent
     private sealed record PartyPlan(PartySelectionResult Selection, List<Pawn> Members, int InitialRefreshTick)
     {
         public int RefreshTick { get; set; } = InitialRefreshTick;
+        public int? SoloHunterId { get; init; }
     }
 
     private sealed class SavedOrder : IExposable
