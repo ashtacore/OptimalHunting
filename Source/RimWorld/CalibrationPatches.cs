@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace OptimalHunting;
 
@@ -28,13 +29,32 @@ internal static class CalibrationPatches
         }
     }
 
+    [HarmonyPatch(typeof(Pawn_MindState), "StartManhunterBecauseOfPawnAction",
+        typeof(Pawn), typeof(string), typeof(bool))]
+    private static class RevengePatch
+    {
+        private static void Prefix(Pawn_MindState __instance, out List<Pawn>? __state)
+        {
+            // Snapshot before vanilla rolls for pack revenge so existing manhunters are excluded.
+            __state = Prefs.DevMode
+                ? __instance.pawn.Map?.GetComponent<CalibrationMapComponent>()?.FindRevengeCandidates(__instance.pawn)
+                : null;
+        }
+
+        private static void Postfix(Pawn_MindState __instance, List<Pawn>? __state, bool __runOriginal)
+        {
+            if (__runOriginal && __state != null)
+                __instance.pawn.Map?.GetComponent<CalibrationMapComponent>()?.RecordRevengeParticipants(__state);
+        }
+    }
+
     [HarmonyPatch(typeof(DesignationManager), nameof(DesignationManager.AllDesignations), MethodType.Getter)]
     private static class SaveDesignationsPatch
     {
         private static void Postfix(DesignationManager __instance, ref List<Designation> __result)
         {
             if (Scribe.mode != LoadSaveMode.Saving
-                || __instance.map.GetComponent<HuntingOrderMapComponent>() is not { } orders)
+                || __instance.map.GetComponent<HuntingOrderMapComponent>() is not { HasCalibrationOwnedOrders: true } orders)
                 return;
 
             // The manager copies this list into its save snapshot. Keep the live designation list intact.

@@ -403,6 +403,8 @@ public sealed class HuntingOrderMapComponent : MapComponent
         return false;
     }
 
+    internal bool HasCalibrationOwnedOrders => calibrationRestrictedHunters is { Count: > 0 };
+
     internal bool OwnsCalibrationOrder(Pawn animal) =>
         calibrationRestrictedHunters?.ContainsKey(animal.thingIDNumber) == true;
 
@@ -422,14 +424,17 @@ public sealed class HuntingOrderMapComponent : MapComponent
 
     internal (HuntRiskEstimate? Prediction, IReadOnlyList<Pawn> Hunters) PreviewCalibrationParty(Pawn animal)
     {
+        plans.TryGetValue(animal.thingIDNumber, out PartyPlan? plan);
+        if (plan is { Members.Count: > 1 })
+            return (plan.Selection.RiskEstimate, plan.Members);
+
         var running = map.mapPawns.FreeColonistsSpawned.Where(pawn => IsWorkingHunt(pawn, animal)).ToArray();
-        HuntingConfig config = Config;
         if (running.Length > 0)
         {
-            if (plans.TryGetValue(animal.thingIDNumber, out PartyPlan? plan)
-                && plan.Members.Count == running.Length && running.All(plan.Members.Contains))
-                return (plan.Selection.RiskEstimate, running);
+            if (plan is { Members.Count: 1 } && running.Length == 1 && plan.Members[0] == running[0])
+                return (plan.Selection.RiskEstimate, plan.Members);
 
+            HuntingConfig config = Config;
             var snapshots = new List<HunterSnapshot>(running.Length);
             foreach (Pawn hunter in running)
             {
@@ -446,23 +451,21 @@ public sealed class HuntingOrderMapComponent : MapComponent
         if (!HasHuntOrder(animal))
             return (null, running);
 
-        if (plans.TryGetValue(animal.thingIDNumber, out PartyPlan? forecast))
-            return (forecast.Selection.RiskEstimate, forecast.Members);
+        if (plan != null)
+            return (plan.Selection.RiskEstimate, plan.Members);
 
         TryGetOrder(animal, out HuntOrder? order);
         var defaultMode = OptimalHuntingMod.Settings?.DefaultHuntMode ?? HuntingConfig.Defaults.DefaultHuntMode;
         order ??= new HuntOrder(animal.thingIDNumber,
             defaultMode == DefaultHuntMode.SoloHunt ? HuntOrderMode.Solo : HuntOrderMode.Auto);
-        var (selection, members, _) = SelectParty(animal, order, map.mapPawns.FreeColonistsSpawned, config,
+        var (selection, members, _) = SelectParty(animal, order, map.mapPawns.FreeColonistsSpawned, Config,
             forPriorityCallup: order.Mode == HuntOrderMode.Priority, restoring: false);
         return (selection.RiskEstimate, members);
     }
 
     internal static bool IsWorkingHunt(Pawn pawn, Pawn animal) =>
-        IsWorkingSoloHunt(pawn, animal) || IsWorkingGroupHunt(pawn, animal);
-
-    private static bool IsWorkingSoloHunt(Pawn pawn, Pawn animal) =>
-        pawn.CurJob is { } job && job.def == JobDefOf.Hunt && job.targetA.Pawn == animal;
+        pawn.CurJob is { } job && job.targetA.Pawn == animal
+        && (job.def == JobDefOf.Hunt || job.def == OptimalHuntingDefOf.OptimalHunting_GroupHunt);
 
     internal bool TryGetManagedHunt(Pawn animal, out int? soloHunterId)
     {

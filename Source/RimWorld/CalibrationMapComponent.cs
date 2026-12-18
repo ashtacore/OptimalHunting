@@ -30,15 +30,15 @@ public sealed class CalibrationMapComponent : MapComponent
         if (!huntStarted && !orders.HasHuntOrder(targetAnimal))
             return false;
 
-        var pack = new HashSet<Pawn>();
+        int packSize = 1;
         foreach (Thing thing in map.listerThings.ThingsOfDef(targetAnimal.def))
         {
             if (thing is Pawn member && CombatSnapshotMapper.IsNearbyPackMember(member, targetAnimal, map))
-                pack.Add(member);
+                packSize++;
         }
 
         activeTrial = new ActiveTrial(scenarioName, targetAnimal, participatingHunters.Distinct().ToArray(),
-            prediction, pack, Find.TickManager.TicksGame, orders.OwnsCalibrationOrder(targetAnimal))
+            prediction, packSize, Find.TickManager.TicksGame, orders.OwnsCalibrationOrder(targetAnimal))
         {
             HuntStarted = huntStarted
         };
@@ -82,12 +82,21 @@ public sealed class CalibrationMapComponent : MapComponent
         }
 
         Pawn target = trial.Animal;
+        foreach (Pawn colonist in map.mapPawns.FreeColonistsSpawned)
+        {
+            if (HuntingOrderMapComponent.IsWorkingHunt(colonist, target) && Array.IndexOf(trial.Hunters, colonist) < 0)
+            {
+                FinishTrial(trial, CalibrationTrialOutcome.Interrupted, elapsed);
+                return;
+            }
+        }
+
         trial.HuntStarted |= huntingNow;
         if (target.Dead)
             trial.PrimaryKillTicks ??= elapsed;
 
         bool leftMap = !target.Spawned || target.Map != map;
-        bool packStillFighting = ObservePack(trial);
+        bool packStillFighting = HasActiveRevengeParticipants(trial);
         var orders = map.GetComponent<HuntingOrderMapComponent>();
         bool orderLost = !orders.HasHuntOrder(target);
         CalibrationTrialOutcome? outcome = null;
@@ -116,24 +125,52 @@ public sealed class CalibrationMapComponent : MapComponent
             FinishTrial(trial, terminalOutcome, elapsed);
     }
 
-    private bool ObservePack(ActiveTrial trial)
+    private bool HasActiveRevengeParticipants(ActiveTrial trial)
     {
-        foreach (Thing thing in map.listerThings.ThingsOfDef(trial.Animal.def))
+        List<Pawn> participants = trial.PackMembers;
+        for (int i = participants.Count - 1; i >= 0; i--)
         {
-            if (thing is Pawn member && member != trial.Animal && IsManhunter(member))
-                trial.Pack.Add(member);
+            Pawn member = participants[i];
+            if (!member.Spawned || member.Map != map || member.Dead || member.Downed || !IsManhunter(member))
+                participants.RemoveAt(i);
         }
 
-        foreach (Pawn member in trial.Pack)
+        return participants.Count > 0;
+    }
+
+    internal List<Pawn>? FindRevengeCandidates(Pawn source)
+    {
+        if (activeTrial is not { } trial || (trial.Animal != source && !trial.PackMembers.Contains(source)))
+            return null;
+
+        District? district = source.GetDistrict();
+        List<Pawn>? candidates = null;
+        foreach (Pawn member in map.mapPawns.AllPawnsSpawned)
         {
-            if (member.Spawned && member.Map == map && !member.Dead && !member.Downed
-                && (IsManhunter(member) || member.HostileTo(Faction.OfPlayer)
-                    || (member.CurJob is { } job && job.def == JobDefOf.AttackMelee
-                        && job.targetA.Pawn is { } victim && Array.IndexOf(trial.Hunters, victim) >= 0)))
-                return true;
+            if (member != source && member != trial.Animal && member.Faction == source.Faction
+                && member.Position.InHorDistOf(source.Position, 24f)
+                && (member.def == source.def || source.RaceProps.crossAggroWith?.Contains(member.def) == true
+                    || member.RaceProps.crossAggroWith?.Contains(source.def) == true)
+                && !IsManhunter(member) && member.GetDistrict() == district)
+            {
+                (candidates ??= new()).Add(member);
+            }
         }
 
-        return false;
+        return candidates;
+    }
+
+    internal void RecordRevengeParticipants(List<Pawn> candidates)
+    {
+        if (activeTrial is not { } trial)
+            return;
+
+        foreach (Pawn member in candidates)
+        {
+            if (IsManhunter(member) && HuntingOrderMapComponent.IsTargetAggroed(member)
+                && !trial.PackMembers.Contains(member))
+                trial.PackMembers.Add(member);
+        }
     }
 
     private static bool IsManhunter(Pawn animal) =>
@@ -210,14 +247,14 @@ public sealed class CalibrationMapComponent : MapComponent
     }
 
     private sealed class ActiveTrial(string name, Pawn animal, Pawn[] hunters, HuntRiskEstimate prediction,
-        HashSet<Pawn> pack, int startTick, bool ownsOrder)
+        int packSize, int startTick, bool ownsOrder)
     {
         public string Name { get; } = name;
         public Pawn Animal { get; } = animal;
         public Pawn[] Hunters { get; } = hunters;
         public HuntRiskEstimate Prediction { get; } = prediction;
-        public int PackSize { get; } = 1 + pack.Count;
-        public HashSet<Pawn> Pack { get; } = pack;
+        public int PackSize { get; } = packSize;
+        public List<Pawn> PackMembers { get; } = new();
         public int StartTick { get; } = startTick;
         public bool OwnsOrder { get; } = ownsOrder;
         public bool HuntStarted { get; set; }
