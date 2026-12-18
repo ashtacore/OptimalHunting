@@ -13,17 +13,21 @@ public static class HuntRiskEvaluator
     public static float ComputePerHitRetaliationChance(
         AnimalThreatSnapshot animal, HunterSnapshot hunter, float engagementDistance)
     {
-        if (animal.IsScaria || !IsFiniteNonNegative(animal.BaseManhunterOnDamageChance)
-            || !HasValidRetaliationStats(hunter))
+        if (!IsFiniteNonNegative(animal.BaseManhunterOnDamageChance)
+            || !IsFiniteNonNegative(engagementDistance) || !HasValidRetaliationStats(hunter))
         {
             return 1f;
         }
 
-        double distanceFactor = 1d - 0.5d * Math.Clamp((NonNegative(engagementDistance) - 3d) / 27d, 0d, 1d);
-        double chance = animal.BaseManhunterOnDamageChance * distanceFactor
+        float distanceFactor = LerpClamped(1f, 30f, 3f, 1f, engagementDistance);
+        double baseChance = animal.BaseManhunterOnDamageChance + (animal.IsScaria ? 0.5d : 0d);
+        double chance = baseChance * distanceFactor
             * (1d - UnitInterval(hunter.HuntingStealth)) * hunter.InstigatorManhunterFactor;
         return (float)Math.Min(chance, 1d);
     }
+
+    private static float LerpClamped(float from, float to, float start, float end, float value) =>
+        start + (end - start) * Math.Clamp((value - from) / (to - from), 0f, 1f);
 
     public static float ComputeArmorDamageMultiplier(float armorRating, float armorPenetration, RiskModelTuning tuning) =>
         (float)ArmorDamageMultiplier(armorRating, armorPenetration, tuning.Normalized().MinimumArmorDamageMultiplier);
@@ -140,7 +144,12 @@ public static class HuntRiskEvaluator
                 return UnsafeThreat;
             }
 
-            float range = hunter.IsMelee ? MeleeContactRange : (float)NonNegative(hunter.WeaponRange);
+            if (!hunter.IsMelee && !IsFiniteNonNegative(hunter.WeaponRange))
+            {
+                return UnsafeThreat;
+            }
+
+            float range = hunter.IsMelee ? 1f : hunter.WeaponRange;
             double exposure = hunter.IsMelee ? tuning.MeleeExposureMultiplier : 1d;
             totalExposure += exposure;
             double exposurePerDowningHp = exposure / (hunterHp * tuning.DownedDamageRatioThreshold);
@@ -151,7 +160,8 @@ public static class HuntRiskEvaluator
                 hunter.IsMelee ? 0d : dps, Math.Max(0d, range - MeleeContactRange), NonNegative(hunter.MoveSpeed));
             partyDps += dps;
             landedHitsPerSecond += accuracy;
-            weightedRetaliation += accuracy * ComputePerHitRetaliationChance(animal, hunter, range);
+            // RimWorld 1.7.5041 passes -1 to the damage-path roll, which clamps to the 1-tile endpoint.
+            weightedRetaliation += accuracy * ComputePerHitRetaliationChance(animal, hunter, 1f);
         }
 
         if (partyDps == 0d)

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using OptimalHunting.Domain;
 
 internal static class HuntRiskEvaluatorTests
@@ -7,6 +8,9 @@ internal static class HuntRiskEvaluatorTests
     {
         DocilePreyRequiresAnEffectiveHunter();
         RetaliationUsesEngagementDistanceAndInstigator();
+        MeleeContactTriplesBaseRetaliation();
+        RangedDamageUsesTheLiveRetaliationEndpoint();
+        RepresentativeMatchupsSizeParties();
         WoundedPreyStillRisksOneFullHit();
         CombatStrengthAndProtectionChangeSurvival();
         StrongerMixedWeaponsReduceRetaliationRisk();
@@ -57,16 +61,77 @@ internal static class HuntRiskEvaluatorTests
     {
         var animal = Prey() with { BaseManhunterOnDamageChance = 0.8f };
         var hunter = RangedHunter() with { HuntingStealth = 0.25f, InstigatorManhunterFactor = 0.5f };
-        float near = HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 3f);
-        float middle = HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 16.5f);
+        float near = HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 1f);
+        float middle = HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 15.5f);
         float far = HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 30f);
-        Check(MathF.Abs(near - 0.30f) < 1e-6f && MathF.Abs(middle - 0.225f) < 1e-6f
-            && MathF.Abs(far - 0.15f) < 1e-6f
+        Check(MathF.Abs(near - 0.90f) < 1e-6f && MathF.Abs(middle - 0.60f) < 1e-6f
+            && MathF.Abs(far - 0.30f) < 1e-6f
             && HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 0f) == near
             && HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 60f) == far,
-            "Retaliation interpolates from full to half chance over 3 to 30 tiles");
-        Check(HuntRiskEvaluator.ComputePerHitRetaliationChance(animal with { IsScaria = true }, hunter, 30f) == 1f,
-            "Scaria guarantees retaliation under the hunting model");
+            "Distance scales retaliation before stealth and the instigator factor");
+        var scaria = animal with { BaseManhunterOnDamageChance = 0.1f, IsScaria = true };
+        Check(MathF.Abs(HuntRiskEvaluator.ComputePerHitRetaliationChance(scaria, hunter, 30f) - 0.225f) < 1e-6f
+            && HuntRiskEvaluator.ComputePerHitRetaliationChance(scaria, RangedHunter(), 1f) == 1f,
+            "Scaria adds 50 percentage points before distance, stealth, instigator, and the final clamp");
+        foreach (float invalid in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity, -1f })
+        {
+            Check(HuntRiskEvaluator.ComputePerHitRetaliationChance(scaria, hunter, invalid) == 1f
+                && !HuntRiskEvaluator.Evaluate(scaria, [hunter with { WeaponRange = invalid }], new HuntingConfig())
+                    .MeetsTargetThreshold,
+                "Invalid engagement ranges fail closed");
+        }
+    }
+
+    private static void MeleeContactTriplesBaseRetaliation()
+    {
+        var animal = Prey() with { BaseManhunterOnDamageChance = 0.1f, EffectiveHp = 1f };
+        var hunter = RangedHunter();
+        Check(MathF.Abs(HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 1f) - 0.30f) < 1e-6f
+            && MathF.Abs(HuntRiskEvaluator.ComputePerHitRetaliationChance(animal, hunter, 30f) - 0.10f) < 1e-6f
+            && MathF.Abs(HuntRiskEvaluator.Evaluate(animal, [hunter with { IsMelee = true }], new HuntingConfig())
+                .ExpectedRetaliationProbability - 0.30f) < 1e-6f,
+            "A 10% base retaliation chance is 30% at melee contact and 10% at 30 tiles");
+    }
+
+    private static void RepresentativeMatchupsSizeParties()
+    {
+        // Synthetic adult profiles exercise the default threshold without relying on game assemblies.
+        var config = HuntingConfig.Defaults;
+        var squad = Enumerable.Range(1, 8).Select(id => RangedHunter(id) with { WeaponRange = 16f }).ToArray();
+        var deer = Prey() with { BaseManhunterOnDamageChance = 0f, EffectiveHp = 55f };
+        var muffalo = Prey() with { BaseManhunterOnDamageChance = 0.1f, EffectiveHp = 75f };
+        var bear = Prey() with { BaseManhunterOnDamageChance = 0.5f, EffectiveHp = 130f, MeleeDps = 14f };
+        var elephant = Prey() with { EffectiveHp = 165f, MeleeDps = 12f, NearbySameSpeciesCount = 2 };
+        var thrumbo = Prey() with { EffectiveHp = 320f, MeleeDps = 20f, MoveSpeed = 5f };
+        var solo = HuntingPartySelector.SelectAutoParty(muffalo, squad, config);
+        var pack = HuntingPartySelector.SelectAutoParty(muffalo with { NearbySameSpeciesCount = 3 }, squad, config);
+        var docile = HuntingPartySelector.SelectAutoParty(deer, squad, config);
+        var grizzly = HuntingPartySelector.SelectAutoParty(bear, squad, config);
+        var elephants = HuntingPartySelector.SelectAutoParty(elephant, squad, config);
+        var large = HuntingPartySelector.SelectAutoParty(thrumbo, squad, config);
+        Check(docile.SelectedHunterIds.Count == 1 && docile.RiskEstimate.ZeroDownedProbability > 0.999f
+            && solo.SelectedHunterIds.Count == 1 && solo.MeetsTargetThreshold
+            && pack.SelectedHunterIds.Count > 1 && pack.MeetsTargetThreshold
+            && grizzly.SelectedHunterIds.Count > 1 && grizzly.MeetsTargetThreshold
+            && elephants.SelectedHunterIds.Count >= 3 && elephants.MeetsTargetThreshold
+            && large.SelectedHunterIds.Count >= 4 && large.MeetsTargetThreshold,
+            "The default 90% target scales parties from docile deer through dangerous packs and thrumbo");
+
+        var cougar = Prey() with { BaseManhunterOnDamageChance = 0.5f, EffectiveHp = 60f, MeleeDps = 16f };
+        var unarmored = RangedHunter() with { IsMelee = true, WeaponDps = 32f };
+        var armored = unarmored with { SharpArmor = 2f };
+        Check(!HuntRiskEvaluator.IsMeleeHunterSafeForSolo(cougar, unarmored, config)
+            && HuntRiskEvaluator.IsMeleeHunterSafeForSolo(cougar, armored, config),
+            "Against a cougar profile, armor can qualify a melee hunter who would otherwise be rejected");
+    }
+
+    private static void RangedDamageUsesTheLiveRetaliationEndpoint()
+    {
+        var prey = Prey() with { BaseManhunterOnDamageChance = 0.1f, EffectiveHp = 1f };
+        var hunter = RangedHunter() with { WeaponRange = 30f, HuntingStealth = 0f, InstigatorManhunterFactor = 1f };
+        var estimate = HuntRiskEvaluator.Evaluate(prey, [hunter], new HuntingConfig());
+        Check(MathF.Abs(estimate.ExpectedRetaliationProbability - 0.30f) < 1e-6f,
+            "One ranged hit at 30 tiles uses the live damage-path retaliation roll of 30% for a 10% base chance");
     }
 
     private static void CombatStrengthAndProtectionChangeSurvival()
@@ -94,8 +159,8 @@ internal static class HuntRiskEvaluatorTests
             BaseManhunterOnDamageChance = 0.5f,
             NearbyPackMembers = [new PackMemberThreatSnapshot(100f, 20f, 0f)]
         };
-        var estimate = HuntRiskEvaluator.Evaluate(prey, [RangedHunter()], new HuntingConfig());
-        Check(MathF.Abs(estimate.ExpectedRetaliationProbability - 0.5f) < 1e-6f
+        var estimate = HuntRiskEvaluator.Evaluate(prey, [RangedHunter() with { WeaponRange = 30f }], new HuntingConfig());
+        Check(estimate.ExpectedRetaliationProbability == 1f
             && estimate.ZeroDownedProbability < 0.9f,
             "One landed hit can still trigger a dangerous pack when the target has just one HP");
     }
@@ -129,7 +194,7 @@ internal static class HuntRiskEvaluatorTests
 
         var inaccurate = weaker with { AccuracyAtEngagementRange = 0.5f, HuntingStealth = 1f };
         var mixedAccuracy = HuntRiskEvaluator.Evaluate(prey, [stronger, inaccurate], config);
-        double chancePerHit = prey.BaseManhunterOnDamageChance / 1.5d;
+        double chancePerHit = prey.BaseManhunterOnDamageChance * 3d / 1.5d;
         double expectedHits = 40d / (10.5d / 1.5d);
         double expectedRetaliation = 1d - Math.Pow(1d - chancePerHit, expectedHits);
         Check(Math.Abs(mixedAccuracy.ExpectedRetaliationProbability - expectedRetaliation) < 1e-6d,

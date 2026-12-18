@@ -157,7 +157,7 @@ internal static class CombatSnapshotMapper
             || IdeoUtility.DoerWillingToDo(HistoryEventDefOf.HuntedVeneratedAnimal, hunter);
     }
 
-    private static bool HasHuntingWorkEnabled(Pawn hunter)
+    internal static bool HasHuntingWorkEnabled(Pawn hunter)
     {
         if (hunter.workSettings is not { } settings)
             return false;

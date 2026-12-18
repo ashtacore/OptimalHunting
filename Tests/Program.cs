@@ -7,6 +7,7 @@ PreservesValidOverrides();
 LeavesOriginalConfigUnchanged();
 NormalizesUndefinedHuntMode();
 HuntRiskEvaluatorTests.Run();
+CalibrationAnalyticsTests.Run();
 HuntingPartySelectorTests.Run();
 HuntOrderRegistryTests.Run();
 TacticalPositionScorerTests.Run();
