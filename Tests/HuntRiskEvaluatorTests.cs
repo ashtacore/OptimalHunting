@@ -7,12 +7,16 @@ internal static class HuntRiskEvaluatorTests
     {
         DocilePreyRequiresAnEffectiveHunter();
         RetaliationUsesEngagementDistanceAndInstigator();
+        WoundedPreyStillRisksOneFullHit();
         CombatStrengthAndProtectionChangeSurvival();
         StrongerMixedWeaponsReduceRetaliationRisk();
         InvalidThreatStatsFailClosed();
+        InvalidHunterRetaliationStatsFailClosed();
         FasterRangedHuntersDelayContact();
         PackTailAffectsSurvival();
         PackSnapshotsUseMembersOwnStats();
+        AddingWeakPackMembersDoesNotImproveSurvival();
+        FastPackMembersCloseTheRangedStandoff();
         MeleeSafetyUsesTheHuntersOwnExposure();
         OvermatchAndUndermatch();
     }
@@ -82,6 +86,20 @@ internal static class HuntRiskEvaluatorTests
             "Reinforcements, armor, and stealth improve survival while stronger prey increases risk");
     }
 
+    private static void WoundedPreyStillRisksOneFullHit()
+    {
+        var prey = Prey() with
+        {
+            EffectiveHp = 1f,
+            BaseManhunterOnDamageChance = 0.5f,
+            NearbyPackMembers = [new PackMemberThreatSnapshot(100f, 20f, 0f)]
+        };
+        var estimate = HuntRiskEvaluator.Evaluate(prey, [RangedHunter()], new HuntingConfig());
+        Check(MathF.Abs(estimate.ExpectedRetaliationProbability - 0.5f) < 1e-6f
+            && estimate.ZeroDownedProbability < 0.9f,
+            "One landed hit can still trigger a dangerous pack when the target has just one HP");
+    }
+
     private static void PackTailAffectsSurvival()
     {
         var config = new HuntingConfig();
@@ -133,7 +151,9 @@ internal static class HuntRiskEvaluatorTests
             prey with { ArmorPenetration = -1f },
             prey with { NearbyPackMembers = [packMember with { EffectiveHp = float.NaN }] },
             prey with { NearbyPackMembers = [packMember with { MeleeDps = float.PositiveInfinity }] },
-            prey with { NearbyPackMembers = [packMember with { ArmorPenetration = -1f }] }
+            prey with { NearbyPackMembers = [packMember with { ArmorPenetration = -1f }] },
+            prey with { NearbyPackMembers = [packMember with { MoveSpeed = float.NaN }] },
+            prey with { NearbyPackMembers = [packMember with { MoveSpeed = 0f }] }
         ];
 
         foreach (var invalidThreat in invalidThreats)
@@ -149,6 +169,42 @@ internal static class HuntRiskEvaluatorTests
         var harmlessCharger = prey with { MeleeDps = 0f, IsScaria = true };
         Check(HuntRiskEvaluator.IsMeleeHunterSafeForSolo(harmlessCharger, melee, config),
             "A charging animal with genuinely zero damage remains safe for solo melee");
+    }
+
+    private static void InvalidHunterRetaliationStatsFailClosed()
+    {
+        var config = new HuntingConfig { AllowGroupMelee = true };
+        var prey = Prey();
+        var melee = RangedHunter() with { IsMelee = true, InstigatorManhunterFactor = 0f };
+        var partner = RangedHunter(2) with { InstigatorManhunterFactor = 0f };
+        foreach (float invalid in new[] { float.NaN, float.PositiveInfinity, -1f })
+        {
+            HunterSnapshot[] invalidHunters =
+            [
+                melee with { InstigatorManhunterFactor = invalid },
+                melee with { HuntingStealth = invalid }
+            ];
+            foreach (var hunter in invalidHunters)
+            {
+                var risk = HuntRiskEvaluator.Evaluate(prey, [hunter], config);
+                Check(risk.ZeroDownedProbability == 0f && !risk.MeetsTargetThreshold
+                    && HuntRiskEvaluator.ComputePerHitRetaliationChance(prey, hunter, 3f) == 1f
+                    && !HuntRiskEvaluator.IsMeleeHunterSafeForSolo(prey, hunter, config)
+                    && !HuntRiskEvaluator.IsMeleeHunterSafeForGroup(prey, hunter, [partner], config),
+                    "Invalid retaliation inputs prevent melee authorization even when another factor is zero");
+            }
+
+            var invalidPrey = prey with { BaseManhunterOnDamageChance = invalid };
+            Check(HuntRiskEvaluator.ComputePerHitRetaliationChance(invalidPrey, melee, 3f) == 1f,
+                "Malformed base retaliation chance fails closed even with a zero instigator factor");
+        }
+
+        var safe = HuntRiskEvaluator.Evaluate(prey, [melee], config);
+        Check(safe.ZeroDownedProbability == 1f && safe.ExpectedRetaliationProbability == 0f
+            && HuntRiskEvaluator.ComputePerHitRetaliationChance(prey, melee, 3f) == 0f
+            && HuntRiskEvaluator.IsMeleeHunterSafeForSolo(prey, melee, config)
+            && HuntRiskEvaluator.IsMeleeHunterSafeForGroup(prey, melee, [partner], config),
+            "A genuine zero instigator factor still permits safe solo and group melee");
     }
 
     private static void FasterRangedHuntersDelayContact()
@@ -208,6 +264,60 @@ internal static class HuntRiskEvaluatorTests
         Check(partyRisk.MaxHunterExpectedDamageRatio > config.MaxMeleeExpectedDamageRatio * 1.5f
             && HuntRiskEvaluator.IsMeleeHunterSafeForGroup(predator, armored, [vulnerablePartner], config),
             "Group melee gating uses the melee hunter's own expected damage");
+    }
+
+    private static void AddingWeakPackMembersDoesNotImproveSurvival()
+    {
+        var config = new HuntingConfig();
+        var prey = Prey() with { EffectiveHp = 10f, MeleeDps = 1f, IsScaria = true };
+        var adult = new PackMemberThreatSnapshot(46f, 8f, 0f);
+        var juvenile = new PackMemberThreatSnapshot(1f, 1f, 0f);
+        HunterSnapshot[] hunters = [RangedHunter()];
+        float single = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [adult] }, hunters, config)
+            .ZeroDownedProbability;
+        float mixed = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [adult, juvenile] }, hunters, config)
+            .ZeroDownedProbability;
+        var allActive = RiskModelTuning.Default with { PackRevengeProbabilityPerNearbyMember = 1f };
+        float neither = HuntRiskEvaluator.Evaluate(prey, hunters, config).ZeroDownedProbability;
+        float onlyAdult = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [adult] }, hunters, config, allActive)
+            .ZeroDownedProbability;
+        float onlyJuvenile = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [juvenile] }, hunters, config, allActive).ZeroDownedProbability;
+        float both = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [adult, juvenile] }, hunters, config, allActive).ZeroDownedProbability;
+        Check(mixed <= single && mixed < 0.9f
+            && MathF.Abs(mixed - (neither + onlyAdult + onlyJuvenile + both) / 4f) < 1e-6f,
+            "Adding a weak neighbor does not dilute the risk of an adult pack member");
+
+        float previous = mixed;
+        for (int count = 3; count <= 10; count++)
+        {
+            var pack = new PackMemberThreatSnapshot[count];
+            Array.Fill(pack, juvenile);
+            pack[0] = adult;
+            float survival = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = pack }, hunters, config)
+                .ZeroDownedProbability;
+            Check(survival <= previous, "Adding a weak neighbor cannot improve survival across the large-pack cutoff");
+            previous = survival;
+        }
+    }
+
+    private static void FastPackMembersCloseTheRangedStandoff()
+    {
+        var config = new HuntingConfig();
+        var prey = Prey() with { EffectiveHp = 10f, MoveSpeed = 0.5f, IsScaria = true };
+        var packMember = new PackMemberThreatSnapshot(100f, 20f, 0f, MoveSpeed: 4f);
+        HunterSnapshot[] hunters = [RangedHunter() with { WeaponRange = 8f }];
+        var isolated = HuntRiskEvaluator.Evaluate(prey, hunters, config);
+        var slowPack = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [packMember with { MoveSpeed = null }] }, hunters, config);
+        var fastPack = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [packMember] }, hunters, config);
+        var inactivePack = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [packMember] }, hunters, config,
+            RiskModelTuning.Default with { PackRevengeProbabilityPerNearbyMember = 0f });
+        Check(isolated == inactivePack && slowPack.ZeroDownedProbability == 1f
+            && fastPack.ZeroDownedProbability < slowPack.ZeroDownedProbability
+            && fastPack.MaxHunterExpectedDamageRatio > 0f,
+            "Only active fast neighbors shorten the standoff and expose ranged hunters to contact damage");
     }
 
     private static void OvermatchAndUndermatch()

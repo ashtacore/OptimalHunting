@@ -20,7 +20,8 @@ public readonly record struct PackMemberThreatSnapshot(
     float EffectiveHp,
     float MeleeDps,
     float ArmorPenetration,
-    bool IsSharpDamage = true);
+    bool IsSharpDamage = true,
+    float? MoveSpeed = null);
 
 public sealed record HunterSnapshot(
     int PawnId,
