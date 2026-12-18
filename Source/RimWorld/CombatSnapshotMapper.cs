@@ -19,7 +19,7 @@ internal static class CombatSnapshotMapper
         && animal.Faction != Faction.OfPlayer && animal.Faction?.def.humanlikeFaction != true
         && !PawnUtility.IsPrisonerInPrisonCell(animal);
 
-    public static AnimalThreatSnapshot MapAnimal(Pawn animal)
+    public static AnimalThreatSnapshot MapAnimal(Pawn animal, List<GridPoint>? packPositions = null)
     {
         PackMemberThreatSnapshot threat = MapPackMember(animal);
         var pack = new List<PackMemberThreatSnapshot>();
@@ -31,6 +31,7 @@ internal static class CombatSnapshotMapper
                 && member.Position.DistanceToSquared(animal.Position) <= PackRadius * PackRadius)
             {
                 pack.Add(MapPackMember(member));
+                packPositions?.Add(new GridPoint(member.Position.x, member.Position.z));
             }
         }
 
@@ -58,7 +59,7 @@ internal static class CombatSnapshotMapper
     }
 
     public static bool TryMapHunter(Pawn hunter, Pawn animal, HuntingConfig config,
-        [NotNullWhen(true)] out HunterSnapshot? snapshot)
+        [NotNullWhen(true)] out HunterSnapshot? snapshot, Verb? selectedMeleeVerb = null)
     {
         snapshot = null;
         if (!IsEligibleHunter(hunter, animal) || hunter.equipment?.Primary is not { } weapon
@@ -77,13 +78,31 @@ internal static class CombatSnapshotMapper
                 && TryMapRangedAttack(hunter, animal, config, weapon, ranged, distance, out snapshot);
         }
 
-        if (!config.AllowSafeSoloMelee && !config.AllowGroupMelee)
+        if ((!config.AllowSafeSoloMelee && !config.AllowGroupMelee)
+            || !TryGetMeleeAttack(hunter, out MeleeAttack strongest, selectedMeleeVerb))
             return false;
 
-        MeleeAttack strongest = default;
+        snapshot = CreateHunter(hunter, true, strongest.Dps, 1f, strongest.ArmorPenetration,
+            hunter.GetStatValue(StatDefOf.MeleeHitChance), distance);
+        return true;
+    }
+
+    internal static bool HasEligibleMeleeWeapon(Pawn hunter) => TryGetMeleeAttack(hunter, out _);
+
+    private static bool TryGetMeleeAttack(Pawn hunter, out MeleeAttack strongest, Verb? selectedVerb = null)
+    {
+        strongest = default;
+        if (hunter.equipment?.Primary is not { } weapon || !weapon.def.IsWeapon || weapon.def.IsRangedWeapon
+            || hunter.meleeVerbs == null || !hunter.kindDef.canMeleeAttack
+            || hunter.WorkTagIsDisabled(WorkTags.Violent))
+        {
+            return false;
+        }
+
         foreach (VerbEntry entry in hunter.meleeVerbs.GetUpdatedAvailableVerbsList(false))
         {
-            if (!entry.IsMeleeAttack || entry.verb.EquipmentSource != weapon)
+            if (!entry.IsMeleeAttack || entry.verb.EquipmentSource != weapon
+                || (selectedVerb != null && entry.verb != selectedVerb))
                 continue;
 
             MeleeAttack attack = MapMeleeAttack(hunter, entry.verb);
@@ -91,12 +110,7 @@ internal static class CombatSnapshotMapper
                 strongest = attack;
         }
 
-        if (strongest.Dps <= 0f)
-            return false;
-
-        snapshot = CreateHunter(hunter, true, strongest.Dps, 1f, strongest.ArmorPenetration,
-            hunter.GetStatValue(StatDefOf.MeleeHitChance), distance);
-        return true;
+        return strongest.Dps > 0f;
     }
 
     internal static bool IsBusyWithEmergencyOrProtectedJob(Pawn pawn)

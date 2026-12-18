@@ -9,6 +9,7 @@ NormalizesUndefinedHuntMode();
 HuntRiskEvaluatorTests.Run();
 HuntingPartySelectorTests.Run();
 HuntOrderRegistryTests.Run();
+TacticalPositionScorerTests.Run();
 Console.WriteLine("All hunting domain tests passed.");
 
 static void NormalizesUndefinedHuntMode()
