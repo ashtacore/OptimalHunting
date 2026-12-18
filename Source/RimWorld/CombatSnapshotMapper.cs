@@ -26,9 +26,7 @@ internal static class CombatSnapshotMapper
         Map map = animal.Map;
         foreach (Thing thing in map.listerThings.ThingsOfDef(animal.def))
         {
-            if (thing is Pawn member && member != animal && !member.Downed
-                && IsHuntableAnimal(member, map)
-                && member.Position.DistanceToSquared(animal.Position) <= PackRadius * PackRadius)
+            if (thing is Pawn member && IsNearbyPackMember(member, animal, map))
             {
                 pack.Add(MapPackMember(member));
                 packPositions?.Add(new GridPoint(member.Position.x, member.Position.z));
@@ -40,6 +38,10 @@ internal static class CombatSnapshotMapper
             PawnUtility.GetManhunterOnDamageChance(animal.def),
             animal.health.hediffSet.HasHediff(HediffDefOf.Scaria), pack.Count, threat.IsSharpDamage, pack);
     }
+
+    internal static bool IsNearbyPackMember(Pawn member, Pawn animal, Map map) =>
+        member != animal && !member.Downed && IsHuntableAnimal(member, map)
+        && member.Position.DistanceToSquared(animal.Position) <= PackRadius * PackRadius;
 
     public static PackMemberThreatSnapshot MapPackMember(Pawn animal)
     {
@@ -59,10 +61,13 @@ internal static class CombatSnapshotMapper
     }
 
     public static bool TryMapHunter(Pawn hunter, Pawn animal, HuntingConfig config,
-        [NotNullWhen(true)] out HunterSnapshot? snapshot, Verb? selectedMeleeVerb = null)
+        [NotNullWhen(true)] out HunterSnapshot? snapshot, Verb? selectedMeleeVerb = null,
+        bool requireTargetReservation = true, bool forPriorityCallup = false)
     {
         snapshot = null;
-        if (!IsEligibleHunter(hunter, animal) || hunter.equipment?.Primary is not { } weapon
+        if (!IsEligibleHunter(hunter, animal, requireTargetReservation)
+            || (forPriorityCallup && IsBusyWithEmergencyOrProtectedJob(hunter))
+            || hunter.equipment?.Primary is not { } weapon
             || !weapon.def.IsWeapon || hunter.equipment.PrimaryEq is not { } equippable)
         {
             return false;
@@ -127,13 +132,14 @@ internal static class CombatSnapshotMapper
                 && HealthAIUtility.ShouldBeTendedNowByPlayerUrgent(patient));
     }
 
-    private static bool IsEligibleHunter(Pawn hunter, Pawn animal)
+    internal static bool IsEligibleHunter(Pawn hunter, Pawn animal, bool requireTargetReservation)
     {
         if (!hunter.IsFreeColonist || !hunter.Spawned || hunter.Map != animal.Map || hunter.Dead || hunter.Downed
             || hunter.Drafted || hunter.InMentalState || hunter.WorkTagIsDisabled(WorkTags.Violent)
             || hunter.CurJob?.playerForced == true || !HasHuntingWorkEnabled(hunter)
             || animal.IsForbidden(hunter) || !animal.Position.InAllowedArea(hunter)
-            || !hunter.CanReserve(animal) || !hunter.CanReach(animal, PathEndMode.Touch, Danger.Deadly))
+            || (requireTargetReservation && !hunter.CanReserve(animal))
+            || !hunter.CanReach(animal, PathEndMode.Touch, Danger.Deadly))
         {
             return false;
         }

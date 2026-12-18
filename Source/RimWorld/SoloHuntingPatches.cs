@@ -44,7 +44,9 @@ internal static class SoloHuntingPatches
         [HarmonyPostfix]
         private static void HasHuntingWeaponPostfix(Pawn p, ref bool __result)
         {
-            if (!__result && p.IsFreeColonist && OptimalHuntingMod.Settings?.AllowSafeSoloMelee == true
+            if (!__result && p.IsFreeColonist
+                && OptimalHuntingMod.Settings?.ToConfig() is { } config
+                && (config.AllowSafeSoloMelee || config.AllowGroupMelee)
                 && CombatSnapshotMapper.HasEligibleMeleeWeapon(p))
             {
                 __result = true;
@@ -57,9 +59,9 @@ internal static class SoloHuntingPatches
     private static class HuntingJobPatch
     {
         [HarmonyPostfix]
-        private static void HasJobOnThingPostfix(Pawn pawn, Thing t, ref bool __result)
+        private static void HasJobOnThingPostfix(Pawn pawn, Thing t, bool __runOriginal, ref bool __result)
         {
-            if (!__result || !pawn.IsFreeColonist || OptimalHuntingMod.Settings is not { } settings
+            if (!__runOriginal || !__result || !pawn.IsFreeColonist || OptimalHuntingMod.Settings is not { } settings
                 || pawn.equipment?.Primary?.def.IsRangedWeapon == true)
             {
                 return;

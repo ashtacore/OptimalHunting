@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <JobDef>
+    <defName>OptimalHunting_GroupHunt</defName>
+    <driverClass>OptimalHunting.RimWorldIntegration.JobDriver_GroupHunt</driverClass>
+    <reportString>hunting TargetA.</reportString>
+    <alwaysShowWeapon>true</alwaysShowWeapon>
+    <suspendable>false</suspendable>
+    <allowOpportunisticPrefix>false</allowOpportunisticPrefix>
+    <casualInterruptible>true</casualInterruptible>
+  </JobDef>
+</Defs>

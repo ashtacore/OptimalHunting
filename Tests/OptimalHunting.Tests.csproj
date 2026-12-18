@@ -5,8 +5,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Source/Domain/*.cs" Exclude="../Source/Domain/HuntOrders.cs;../Source/Domain/TacticalPositioning.cs" Link="Domain/%(Filename)%(Extension)" />
+    <Compile Include="../Source/Domain/*.cs" Exclude="../Source/Domain/HuntOrders.cs;../Source/Domain/TacticalPositioning.cs;../Source/Domain/HuntingPartyCoordinator.cs" Link="Domain/%(Filename)%(Extension)" />
     <Compile Include="../Source/Domain/HuntOrders.cs" Link="Domain/HuntOrders.cs" />
     <Compile Include="../Source/Domain/TacticalPositioning.cs" Link="Domain/TacticalPositioning.cs" />
+    <Compile Include="../Source/Domain/HuntingPartyCoordinator.cs" Link="Domain/HuntingPartyCoordinator.cs" />
   </ItemGroup>
 </Project>
