@@ -69,9 +69,9 @@ internal static class CalibrationHarness
             return;
         }
 
-        if (HuntingOrderMapComponent.IsTargetAggroed(animal))
+        if (animal.Downed || HuntingOrderMapComponent.IsTargetAggroed(animal))
         {
-            Reject("Cannot start calibration tracking after the animal has already retaliated.");
+            Reject("Cannot start calibration tracking after the animal is downed or has retaliated.");
             return;
         }
 

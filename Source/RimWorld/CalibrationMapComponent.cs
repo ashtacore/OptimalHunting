@@ -23,6 +23,7 @@ public sealed class CalibrationMapComponent : MapComponent
     {
         if (!Prefs.DevMode || activeTrial != null || participatingHunters.Count == 0
             || !CombatSnapshotMapper.IsHuntableAnimal(targetAnimal, map)
+            || targetAnimal.Downed
             || HuntingOrderMapComponent.IsTargetAggroed(targetAnimal))
             return false;
 
