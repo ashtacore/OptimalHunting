@@ -20,10 +20,10 @@ public static class HuntingPartySelector
         HuntingConfig config, RiskModelTuning tuning)
     {
         var party = new List<HunterSnapshot>();
-        HuntRiskEstimate risk = HuntRiskEvaluator.EvaluateParty(animal, party, config, tuning);
+        HuntRiskEstimate eligibleRisk = HuntRiskEvaluator.EvaluateParty(animal, party, config, tuning);
         if (requestedCount is <= 0)
         {
-            return CreateResult(party, risk, requestedCount);
+            return CreateResult(party, eligibleRisk, requestedCount);
         }
 
         var rankedHunters = new List<RankedHunter>(candidates.Count);
@@ -38,31 +38,29 @@ public static class HuntingPartySelector
 
         rankedHunters.Sort(CompareHunters);
         RankedHunter? bestSolo = null;
-        if (requestedCount is null or 1)
+        foreach (RankedHunter candidate in rankedHunters)
         {
-            foreach (RankedHunter candidate in rankedHunters)
+            if (!candidate.Hunter.IsMelee || HuntRiskEvaluator.IsSoloMeleeEligible(candidate.Hunter, config, candidate.Risk))
             {
-                if (!candidate.Hunter.IsMelee || HuntRiskEvaluator.IsSoloMeleeEligible(candidate.Hunter, config, candidate.Risk))
-                {
-                    bestSolo = candidate;
-                    break;
-                }
-            }
-
-            if (requestedCount == 1 || bestSolo?.Risk.MeetsTargetThreshold == true)
-            {
-                if (bestSolo is { } solo)
-                {
-                    party.Add(solo.Hunter);
-                    risk = solo.Risk;
-                }
-
-                return CreateResult(party, risk, requestedCount);
+                bestSolo = candidate;
+                break;
             }
         }
 
-        // Choose the best-ranked seed that can form an eligible pair. A melee seed can be safe with a partner.
-        RankedHunter? fallback = requestedCount is null ? bestSolo : null;
+        if (requestedCount == 1 || (requestedCount is null && bestSolo?.Risk.MeetsTargetThreshold == true))
+        {
+            if (bestSolo is { } solo)
+            {
+                party.Add(solo.Hunter);
+                eligibleRisk = solo.Risk;
+            }
+
+            return CreateResult(party, eligibleRisk, requestedCount);
+        }
+
+        // Prefer an eligible pair, keeping the strongest provisional pair if none qualify yet.
+        (HunterSnapshot Seed, RankedHunter Partner)? provisionalPair = null;
+        int eligibleCount = 0;
         foreach (RankedHunter seed in rankedHunters)
         {
             if (seed.Hunter.IsMelee && !config.AllowGroupMelee)
@@ -70,50 +68,63 @@ public static class HuntingPartySelector
                 continue;
             }
 
-            if (requestedCount is not null && fallback is null
-                && (!seed.Hunter.IsMelee || HuntRiskEvaluator.IsGroupMeleeEligible(
-                    config, seed.Risk, seed.Risk.MaxHunterExpectedDamageRatio)))
-            {
-                fallback = seed;
-            }
-
             party.Add(seed.Hunter);
-            RankedHunter? partner = FindPartner(animal, rankedHunters, party, config, tuning);
-            if (partner is { } second)
+            if (FindPartner(animal, rankedHunters, party, config, tuning) is { } second)
             {
-                party.Add(second.Hunter);
-                risk = second.Risk;
-                break;
+                if (second.IsEligible)
+                {
+                    party.Add(second.Candidate.Hunter);
+                    eligibleCount = party.Count;
+                    eligibleRisk = second.Candidate.Risk;
+                    break;
+                }
+
+                if (provisionalPair is null || CompareRisk(second.Candidate.Risk, provisionalPair.Value.Partner.Risk) < 0)
+                {
+                    provisionalPair = (seed.Hunter, second.Candidate);
+                }
             }
 
             party.Clear();
         }
 
-        if (party.Count == 0 && fallback is { } single)
+        if (party.Count == 0 && provisionalPair is { } pair)
         {
-            party.Add(single.Hunter);
-            risk = single.Risk;
+            party.Add(pair.Seed);
+            party.Add(pair.Partner.Hunter);
         }
 
-        while (party.Count >= 2 && (requestedCount is int count ? party.Count < count : !risk.MeetsTargetThreshold))
+        while (party.Count >= 2 && (requestedCount is int count ? party.Count < count : !eligibleRisk.MeetsTargetThreshold))
         {
             if (FindPartner(animal, rankedHunters, party, config, tuning) is not { } next)
             {
                 break;
             }
 
-            party.Add(next.Hunter);
-            risk = next.Risk;
+            party.Add(next.Candidate.Hunter);
+            if (next.IsEligible)
+            {
+                eligibleCount = party.Count;
+                eligibleRisk = next.Candidate.Risk;
+            }
         }
 
-        return CreateResult(party, risk, requestedCount);
+        party.RemoveRange(eligibleCount, party.Count - eligibleCount);
+        if (party.Count == 0 && bestSolo is { } single)
+        {
+            party.Add(single.Hunter);
+            eligibleRisk = single.Risk;
+        }
+
+        return CreateResult(party, eligibleRisk, requestedCount);
     }
 
-    private static RankedHunter? FindPartner(
+    private static (RankedHunter Candidate, bool IsEligible)? FindPartner(
         AnimalThreatSnapshot animal, List<RankedHunter> candidates, List<HunterSnapshot> party,
         HuntingConfig config, RiskModelTuning tuning)
     {
         RankedHunter? best = null;
+        bool bestIsEligible = false;
         int candidateIndex = party.Count;
         int trialCount = candidateIndex + 1;
         Span<double> damageRatios = trialCount <= 32 ? stackalloc double[trialCount] : new double[trialCount];
@@ -139,13 +150,15 @@ public static class HuntingPartySelector
 
             party.RemoveAt(candidateIndex);
             var trial = new RankedHunter(hunter, risk);
-            if (eligible && (best is null || CompareHunters(trial, best.Value) < 0))
+            if (best is null || (eligible && !bestIsEligible)
+                || (eligible == bestIsEligible && CompareHunters(trial, best.Value) < 0))
             {
                 best = trial;
+                bestIsEligible = eligible;
             }
         }
 
-        return best;
+        return best is { } candidateResult ? (candidateResult, bestIsEligible) : null;
     }
 
     private static bool ContainsPawn(List<HunterSnapshot> party, int pawnId)
@@ -163,21 +176,21 @@ public static class HuntingPartySelector
 
     private static int CompareHunters(RankedHunter left, RankedHunter right)
     {
-        int byProbability = right.Risk.ZeroDownedProbability.CompareTo(left.Risk.ZeroDownedProbability);
-        if (byProbability != 0)
+        int byRisk = CompareRisk(left.Risk, right.Risk);
+        if (byRisk != 0)
         {
-            return byProbability;
-        }
-
-        int byDamage = left.Risk.MaxHunterExpectedDamageRatio.CompareTo(right.Risk.MaxHunterExpectedDamageRatio);
-        if (byDamage != 0)
-        {
-            return byDamage;
+            return byRisk;
         }
 
         int byDistance = HuntRiskEvaluator.NonNegative(left.Hunter.DistanceToTarget)
             .CompareTo(HuntRiskEvaluator.NonNegative(right.Hunter.DistanceToTarget));
         return byDistance != 0 ? byDistance : left.Hunter.PawnId.CompareTo(right.Hunter.PawnId);
+    }
+
+    private static int CompareRisk(HuntRiskEstimate left, HuntRiskEstimate right)
+    {
+        int byProbability = right.ZeroDownedProbability.CompareTo(left.ZeroDownedProbability);
+        return byProbability != 0 ? byProbability : left.MaxHunterExpectedDamageRatio.CompareTo(right.MaxHunterExpectedDamageRatio);
     }
 
     private static PartySelectionResult CreateResult(List<HunterSnapshot> party, HuntRiskEstimate risk, int? requestedCount) =>

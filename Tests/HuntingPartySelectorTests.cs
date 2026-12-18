@@ -11,6 +11,9 @@ internal static class HuntingPartySelectorTests
         FixedCountRanksMarginalRiskAndBreaksTies();
         FixedCountDistinguishesShortageFromRisk();
         SelectorsHonorSeparateMeleeSettings();
+        AutoGrowsUnsafeMeleePairIntoSafeTrio();
+        FixedCountGrowsUnsafeMeleePairIntoSafeTrio();
+        FixedCountShortageHonorsSoloMeleeSetting();
     }
 
     private static void NearbyPackMembersRequireReinforcements()
@@ -98,5 +101,47 @@ internal static class HuntingPartySelectorTests
             && autoIncluded.SelectedHunterIds.SequenceEqual(new[] { 3, 1 })
             && manualIncluded.SelectedHunterIds.SequenceEqual(new[] { 3, 1 }),
             "Auto and Manual-N include safe melee frontliners in groups only when group melee is enabled");
+    }
+
+    private static (AnimalThreatSnapshot Prey, HunterSnapshot[] Hunters, HuntingConfig Config) MeleeTrioScenario() =>
+        (Prey() with { IsScaria = true, EffectiveHp = 100f, MeleeDps = 10f },
+            [RangedHunter(1) with { IsMelee = true }, RangedHunter(2) with { IsMelee = true },
+                RangedHunter(3) with { IsMelee = true }],
+            new HuntingConfig { AllowGroupMelee = true });
+
+    private static void AutoGrowsUnsafeMeleePairIntoSafeTrio()
+    {
+        var (prey, hunters, config) = MeleeTrioScenario();
+        var pair = HuntingPartySelector.SelectAutoParty(prey, hunters[..2], config);
+        var trio = HuntingPartySelector.SelectAutoParty(prey, hunters, config);
+        Check(pair.SelectedHunterIds.Count == 0 && !pair.MeetsTargetThreshold
+            && trio.SelectedHunterIds.OrderBy(id => id).SequenceEqual(new[] { 1, 2, 3 })
+            && trio.MeetsTargetThreshold && !trio.InsufficientHunters,
+            "Auto can grow a provisional melee pair into a safe trio and never returns the unsafe pair");
+    }
+
+    private static void FixedCountGrowsUnsafeMeleePairIntoSafeTrio()
+    {
+        var (prey, hunters, config) = MeleeTrioScenario();
+        var pair = HuntingPartySelector.SelectFixedCountParty(prey, hunters, 2, config);
+        var trio = HuntingPartySelector.SelectFixedCountParty(prey, hunters, 3, config);
+        Check(pair.SelectedHunterIds.Count == 0 && pair.InsufficientHunters
+            && trio.SelectedHunterIds.OrderBy(id => id).SequenceEqual(new[] { 1, 2, 3 })
+            && trio.MeetsTargetThreshold && !trio.InsufficientHunters,
+            "Manual-N selects the safe melee trio while denying a Manual-2 request for an unsafe pair");
+    }
+
+    private static void FixedCountShortageHonorsSoloMeleeSetting()
+    {
+        var prey = Prey() with { BaseManhunterOnDamageChance = 0f };
+        var melee = RangedHunter() with { IsMelee = true };
+        var config = new HuntingConfig { AllowGroupMelee = true, AllowSafeSoloMelee = false };
+        var disabled = HuntingPartySelector.SelectFixedCountParty(prey, [melee], 2, config);
+        var enabled = HuntingPartySelector.SelectFixedCountParty(
+            prey, [melee], 2, config with { AllowSafeSoloMelee = true, AllowGroupMelee = false });
+        Check(disabled.SelectedHunterIds.Count == 0 && disabled.InsufficientHunters && !disabled.MeetsTargetThreshold
+            && enabled.SelectedHunterIds.SequenceEqual(new[] { melee.PawnId })
+            && enabled.InsufficientHunters && enabled.MeetsTargetThreshold,
+            "A one-hunter Manual-N shortage follows solo melee eligibility independently of group melee");
     }
 }

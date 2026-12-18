@@ -6,11 +6,12 @@ namespace OptimalHunting.Domain;
 public static class HuntRiskEvaluator
 {
     private const float MeleeContactRange = 1.5f;
+    private static readonly HuntRiskEstimate UnsafeThreat = new(0f, 1f, 0f, 0f, 1f, false);
 
     public static float ComputePerHitRetaliationChance(
         AnimalThreatSnapshot animal, HunterSnapshot hunter, float engagementDistance)
     {
-        if (animal.IsScaria)
+        if (animal.IsScaria || !IsFiniteNonNegative(animal.BaseManhunterOnDamageChance))
         {
             return 1f;
         }
@@ -89,21 +90,51 @@ public static class HuntRiskEvaluator
         RiskModelTuning tuning, Span<double> expectedDamageRatios = default)
     {
         expectedDamageRatios.Clear();
-        double targetHp = NonNegative(animal.EffectiveHp);
-        double animalSpeed = NonNegative(animal.MoveSpeed);
+        IReadOnlyList<PackMemberThreatSnapshot>? pack = animal.NearbyPackMembers;
+        int nearby = pack?.Count ?? animal.NearbySameSpeciesCount;
+        if (!HasValidCombatStats(animal.EffectiveHp, animal.MeleeDps, animal.ArmorPenetration)
+            || !IsFiniteNonNegative(animal.MoveSpeed)
+            || !IsFiniteNonNegative(animal.BaseManhunterOnDamageChance) || nearby < 0)
+        {
+            return UnsafeThreat;
+        }
+
+        double packHp = animal.EffectiveHp;
+        if (pack is { Count: > 0 })
+        {
+            packHp = 0d;
+            for (int i = 0; i < nearby; i++)
+            {
+                PackMemberThreatSnapshot member = pack[i];
+                if (!HasValidCombatStats(member.EffectiveHp, member.MeleeDps, member.ArmorPenetration))
+                {
+                    return UnsafeThreat;
+                }
+
+                packHp += member.EffectiveHp;
+            }
+
+            packHp /= nearby;
+        }
+
+        double targetHp = animal.EffectiveHp;
+        double animalSpeed = animal.MoveSpeed;
         double partyDps = 0d;
         double preContactDamage = 0d;
         double weightedRetaliation = 0d;
-        double weightedDamagePerHit = 0d;
+        double landedHitsPerSecond = 0d;
         double totalExposure = 0d;
-        Span<double> damageFactors = hunters.Count <= 32 ? stackalloc double[hunters.Count] : new double[hunters.Count];
+        Span<ContactDamage> damageFactors = hunters.Count <= 32
+            ? stackalloc ContactDamage[hunters.Count]
+            : new ContactDamage[hunters.Count];
         damageFactors.Clear();
 
         for (int i = 0; i < hunters.Count; i++)
         {
             HunterSnapshot hunter = hunters[i];
             double hunterHp = NonNegative(hunter.EffectiveHp);
-            double dps = EffectiveDps(hunter);
+            double accuracy = UnitInterval(hunter.AccuracyAtEngagementRange);
+            double dps = NonNegative(hunter.WeaponDps) * accuracy;
             if (hunterHp == 0d || dps == 0d)
             {
                 continue;
@@ -112,30 +143,47 @@ public static class HuntRiskEvaluator
             float range = hunter.IsMelee ? MeleeContactRange : (float)NonNegative(hunter.WeaponRange);
             double exposure = hunter.IsMelee ? tuning.MeleeExposureMultiplier : 1d;
             totalExposure += exposure;
-            double armor = ArmorDamageMultiplier(animal.IsSharpDamage ? hunter.SharpArmor : hunter.BluntArmor,
-                animal.ArmorPenetration, tuning.MinimumArmorDamageMultiplier);
-            damageFactors[i] = exposure * armor / (hunterHp * tuning.DownedDamageRatioThreshold);
+            double targetDamage = DamageThroughArmor(hunter, animal.MeleeDps, animal.ArmorPenetration,
+                animal.IsSharpDamage, tuning.MinimumArmorDamageMultiplier);
+            double packDamage = targetDamage;
+            if (pack is { Count: > 0 })
+            {
+                packDamage = 0d;
+                for (int memberIndex = 0; memberIndex < nearby; memberIndex++)
+                {
+                    PackMemberThreatSnapshot member = pack[memberIndex];
+                    packDamage += DamageThroughArmor(hunter, member.MeleeDps, member.ArmorPenetration,
+                        member.IsSharpDamage, tuning.MinimumArmorDamageMultiplier);
+                }
+
+                packDamage /= nearby;
+            }
+
+            double exposurePerDowningHp = exposure / (hunterHp * tuning.DownedDamageRatioThreshold);
+            damageFactors[i] = new ContactDamage(targetDamage * exposurePerDowningHp, packDamage * exposurePerDowningHp);
             partyDps += dps;
-            weightedRetaliation += dps * ComputePerHitRetaliationChance(animal, hunter, range);
-            weightedDamagePerHit += dps * hunter.WeaponDps;
+            landedHitsPerSecond += accuracy;
+            weightedRetaliation += accuracy * ComputePerHitRetaliationChance(animal, hunter, range);
 
             if (!hunter.IsMelee)
             {
                 double standoff = animalSpeed > 0d ? Math.Max(0d, range - MeleeContactRange) / animalSpeed : 0d;
-                preContactDamage += dps * (standoff + tuning.RangedKiteGraceSeconds);
+                double hunterSpeed = NonNegative(hunter.MoveSpeed);
+                double kiteFraction = animalSpeed > 0d ? Math.Min(1d, hunterSpeed / animalSpeed)
+                    : hunterSpeed > 0d ? 1d : 0d;
+                preContactDamage += dps * (standoff + kiteFraction * tuning.RangedKiteGraceSeconds);
             }
         }
 
-        if (partyDps == 0d || targetHp == 0d)
+        if (partyDps == 0d)
         {
             return new HuntRiskEstimate(0f, 0f, 0f, 0f, 0f, false);
         }
 
         // Cadence is absent from the snapshot. Use one attack per second to translate raw DPS into damage per hit.
-        double expectedHits = Math.Max(1d, targetHp / (weightedDamagePerHit / partyDps));
-        double chancePerHit = weightedRetaliation / partyDps;
+        double expectedHits = targetHp / (partyDps / landedHitsPerSecond);
+        double chancePerHit = weightedRetaliation / landedHitsPerSecond;
         double retaliation = chancePerHit >= 1d ? 1d : -double.ExpM1(expectedHits * double.LogP1(-chancePerHit));
-        int nearby = Math.Max(0, animal.NearbySameSpeciesCount);
         double packChance = tuning.PackRevengeProbabilityPerNearbyMember;
         float engagers = (float)(1d + nearby * packChance);
         float timeToKill = ToFiniteFloat(targetHp / partyDps);
@@ -144,17 +192,18 @@ public static class HuntRiskEvaluator
             return new HuntRiskEstimate(1f, 0f, engagers, timeToKill, 0f, true);
         }
 
-        // The snapshots describe one animal. Treat each pack member as having the same combat stats.
-        double damagePerContactSecond = NonNegative(animal.MeleeDps) / totalExposure;
-        var outcomes = new PackOutcomes(targetHp, preContactDamage, damagePerContactSecond / partyDps,
+        // Each binomial outcome represents all subsets with that many active pack members.
+        // Use mean pack HP and mean damage through each hunter's armor to represent those subsets.
+        var outcomes = new PackOutcomes(targetHp, packHp, preContactDamage, partyDps * totalExposure,
             tuning.DamageVarianceFactor);
         outcomes.Accumulate(nearby, packChance, damageFactors);
 
-        double meanIncomingDamage = outcomes.WeightedDamage / outcomes.TotalWeight;
+        double meanContact = outcomes.WeightedContact / outcomes.TotalWeight;
+        double meanPackContact = outcomes.WeightedPackContact / outcomes.TotalWeight;
         double maxDamageRatio = 0d;
         for (int i = 0; i < damageFactors.Length; i++)
         {
-            double ratio = meanIncomingDamage * damageFactors[i];
+            double ratio = meanContact * damageFactors[i].Target + meanPackContact * damageFactors[i].Pack;
             maxDamageRatio = Math.Max(maxDamageRatio, ratio);
             if (!expectedDamageRatios.IsEmpty)
             {
@@ -167,6 +216,15 @@ public static class HuntRiskEvaluator
         return new HuntRiskEstimate(survival, (float)retaliation, engagers, timeToKill, ToFiniteFloat(maxDamageRatio),
             survival >= config.TargetSuccessProbability);
     }
+
+    private static bool IsFiniteNonNegative(float value) => float.IsFinite(value) && value >= 0f;
+
+    private static bool HasValidCombatStats(float hp, float dps, float penetration) =>
+        float.IsFinite(hp) && hp > 0f && IsFiniteNonNegative(dps) && IsFiniteNonNegative(penetration);
+
+    private static double DamageThroughArmor(
+        HunterSnapshot hunter, float dps, float penetration, bool isSharp, float minimum) =>
+        dps * ArmorDamageMultiplier(isSharp ? hunter.SharpArmor : hunter.BluntArmor, penetration, minimum);
 
     private static double EffectiveDps(HunterSnapshot hunter) =>
         NonNegative(hunter.WeaponDps) * UnitInterval(hunter.AccuracyAtEngagementRange);
@@ -181,13 +239,17 @@ public static class HuntRiskEvaluator
         return Math.Max(minimum, 1d - 0.5d * effectiveArmor);
     }
 
-    private struct PackOutcomes(double targetHp, double preContactDamage, double contactDamageScale, double variance)
+    private readonly record struct ContactDamage(double Target, double Pack);
+
+    private struct PackOutcomes(
+        double targetHp, double packHp, double preContactDamage, double contactScale, double variance)
     {
         public double TotalWeight { get; private set; }
-        public double WeightedDamage { get; private set; }
+        public double WeightedContact { get; private set; }
+        public double WeightedPackContact { get; private set; }
         public double WeightedSurvival { get; private set; }
 
-        public void Accumulate(int nearby, double chance, ReadOnlySpan<double> damageFactors)
+        public void Accumulate(int nearby, double chance, ReadOnlySpan<ContactDamage> damageFactors)
         {
             if (nearby == 0 || chance == 0d || chance == 1d)
             {
@@ -224,21 +286,22 @@ public static class HuntRiskEvaluator
             }
         }
 
-        private void AddOutcome(int activatedPackMembers, double weight, ReadOnlySpan<double> damageFactors)
+        private void AddOutcome(int activatedPackMembers, double weight, ReadOnlySpan<ContactDamage> damageFactors)
         {
-            double engagers = 1d + activatedPackMembers;
-            double remainingHp = Math.Max(0d, targetHp * engagers - preContactDamage);
-            double incomingDamage = remainingHp * engagers * contactDamageScale;
+            double remainingHp = Math.Max(0d, targetHp + packHp * activatedPackMembers - preContactDamage);
+            double contact = remainingHp / contactScale;
+            double packContact = contact * activatedPackMembers;
             double survival = 1d;
-            foreach (double factor in damageFactors)
+            foreach (ContactDamage damage in damageFactors)
             {
-                double ratio = incomingDamage * factor;
+                double ratio = contact * damage.Target + packContact * damage.Pack;
                 // Log-logistic damage variation gives a smooth transition around the downing threshold.
                 survival *= variance > 0d ? 1d / (1d + Math.Pow(ratio, 1d / variance)) : ratio < 1d ? 1d : 0d;
             }
 
             TotalWeight += weight;
-            WeightedDamage += weight * incomingDamage;
+            WeightedContact += weight * contact;
+            WeightedPackContact += weight * packContact;
             WeightedSurvival += weight * survival;
         }
     }

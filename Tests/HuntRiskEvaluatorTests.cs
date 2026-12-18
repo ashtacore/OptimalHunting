@@ -8,7 +8,11 @@ internal static class HuntRiskEvaluatorTests
         DocilePreyRequiresAnEffectiveHunter();
         RetaliationUsesEngagementDistanceAndInstigator();
         CombatStrengthAndProtectionChangeSurvival();
+        StrongerMixedWeaponsReduceRetaliationRisk();
+        InvalidThreatStatsFailClosed();
+        FasterRangedHuntersDelayContact();
         PackTailAffectsSurvival();
+        PackSnapshotsUseMembersOwnStats();
         MeleeSafetyUsesTheHuntersOwnExposure();
         OvermatchAndUndermatch();
     }
@@ -91,6 +95,102 @@ internal static class HuntRiskEvaluatorTests
         Check(oneNeighbor.ZeroDownedProbability < isolated.ZeroDownedProbability
             && MathF.Abs(oneNeighbor.ZeroDownedProbability - mixture) < 1e-6f,
             "A nearby animal adds the weighted risk of a second simultaneous engager");
+    }
+
+    private static void StrongerMixedWeaponsReduceRetaliationRisk()
+    {
+        var config = new HuntingConfig();
+        var prey = Prey() with { BaseManhunterOnDamageChance = 0.0225f, MeleeDps = 1000f };
+        var stronger = RangedHunter(1);
+        var weaker = RangedHunter(2) with { WeaponDps = 1f };
+        var baseline = HuntRiskEvaluator.Evaluate(prey, [stronger, weaker], config);
+        var upgraded = HuntRiskEvaluator.Evaluate(prey, [stronger, weaker with { WeaponDps = 4f }], config);
+        Check(upgraded.ExpectedRetaliationProbability < baseline.ExpectedRetaliationProbability
+            && upgraded.ZeroDownedProbability > baseline.ZeroDownedProbability,
+            "Upgrading the weaker weapon in a mixed party reduces retaliation and improves survival");
+
+        var inaccurate = weaker with { AccuracyAtEngagementRange = 0.5f, HuntingStealth = 1f };
+        var mixedAccuracy = HuntRiskEvaluator.Evaluate(prey, [stronger, inaccurate], config);
+        double chancePerHit = prey.BaseManhunterOnDamageChance / 1.5d;
+        double expectedHits = 40d / (10.5d / 1.5d);
+        double expectedRetaliation = 1d - Math.Pow(1d - chancePerHit, expectedHits);
+        Check(Math.Abs(mixedAccuracy.ExpectedRetaliationProbability - expectedRetaliation) < 1e-6d,
+            "Landed hit rate governs both average damage and retaliation chance when hunters differ in accuracy");
+    }
+
+    private static void InvalidThreatStatsFailClosed()
+    {
+        var config = new HuntingConfig { AllowGroupMelee = true };
+        var melee = RangedHunter() with { IsMelee = true };
+        var prey = Prey();
+        var packMember = new PackMemberThreatSnapshot(40f, 8f, 0f);
+        AnimalThreatSnapshot[] invalidThreats =
+        [
+            prey with { BaseManhunterOnDamageChance = float.NaN },
+            prey with { MeleeDps = float.PositiveInfinity },
+            prey with { EffectiveHp = 0f },
+            prey with { MoveSpeed = float.NegativeInfinity },
+            prey with { ArmorPenetration = -1f },
+            prey with { NearbyPackMembers = [packMember with { EffectiveHp = float.NaN }] },
+            prey with { NearbyPackMembers = [packMember with { MeleeDps = float.PositiveInfinity }] },
+            prey with { NearbyPackMembers = [packMember with { ArmorPenetration = -1f }] }
+        ];
+
+        foreach (var invalidThreat in invalidThreats)
+        {
+            var estimate = HuntRiskEvaluator.Evaluate(invalidThreat, [melee], config);
+            Check(estimate.ZeroDownedProbability == 0f && estimate.ExpectedRetaliationProbability == 1f
+                && estimate.MaxHunterExpectedDamageRatio == 1f && !estimate.MeetsTargetThreshold
+                && !HuntRiskEvaluator.IsMeleeHunterSafeForSolo(invalidThreat, melee, config)
+                && !HuntRiskEvaluator.IsMeleeHunterSafeForGroup(invalidThreat, melee, [RangedHunter(2)], config),
+                "Invalid target or pack stats prevent safe melee authorization");
+        }
+
+        var harmlessCharger = prey with { MeleeDps = 0f, IsScaria = true };
+        Check(HuntRiskEvaluator.IsMeleeHunterSafeForSolo(harmlessCharger, melee, config),
+            "A charging animal with genuinely zero damage remains safe for solo melee");
+    }
+
+    private static void FasterRangedHuntersDelayContact()
+    {
+        var prey = Prey() with { IsScaria = true };
+        var config = new HuntingConfig();
+        var hunter = RangedHunter() with { WeaponRange = 4f };
+        var slow = HuntRiskEvaluator.Evaluate(prey, [hunter with { MoveSpeed = 0.01f }], config);
+        var fast = HuntRiskEvaluator.Evaluate(prey, [hunter], config);
+        var capped = HuntRiskEvaluator.Evaluate(prey, [hunter with { MoveSpeed = float.MaxValue }], config);
+        Check(slow.MaxHunterExpectedDamageRatio > fast.MaxHunterExpectedDamageRatio
+            && fast.MaxHunterExpectedDamageRatio > 0f
+            && fast.ZeroDownedProbability > slow.ZeroDownedProbability
+            && capped == fast,
+            "Movement speed delays melee contact for ranged hunters up to the configured kiting cap");
+    }
+
+    private static void PackSnapshotsUseMembersOwnStats()
+    {
+        var config = new HuntingConfig();
+        var prey = Prey() with { EffectiveHp = 10f, IsScaria = true, NearbySameSpeciesCount = 1 };
+        var hunter = RangedHunter() with { SharpArmor = 1.5f };
+        var weakPack = new PackMemberThreatSnapshot(10f, prey.MeleeDps, prey.ArmorPenetration);
+        var healthyPack = weakPack with { EffectiveHp = 200f, MeleeDps = 20f };
+        var countOnly = HuntRiskEvaluator.Evaluate(prey, [hunter], config);
+        var actualWeak = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [weakPack] }, [hunter], config);
+        var actualHealthy = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [healthyPack] }, [hunter], config);
+        var moreHealth = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [weakPack with { EffectiveHp = healthyPack.EffectiveHp }] }, [hunter], config);
+        var penetrating = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [healthyPack with { ArmorPenetration = 1.5f }] }, [hunter], config);
+        var blunt = HuntRiskEvaluator.Evaluate(
+            prey with { NearbyPackMembers = [healthyPack with { IsSharpDamage = false }] }, [hunter], config);
+        var noNeighbors = HuntRiskEvaluator.Evaluate(prey with { NearbyPackMembers = [] }, [hunter], config);
+        Check(actualWeak == countOnly && actualWeak.ExpectedPackEngagers == actualHealthy.ExpectedPackEngagers
+            && moreHealth.ZeroDownedProbability < actualWeak.ZeroDownedProbability
+            && actualHealthy.ZeroDownedProbability < moreHealth.ZeroDownedProbability
+            && penetrating.ZeroDownedProbability < actualHealthy.ZeroDownedProbability
+            && blunt.ZeroDownedProbability < actualHealthy.ZeroDownedProbability
+            && noNeighbors.ExpectedPackEngagers == 1f
+            && noNeighbors.ZeroDownedProbability > actualWeak.ZeroDownedProbability,
+            "Explicit pack members drive pack count, health and damage through the hunter's armor");
     }
 
     private static void MeleeSafetyUsesTheHuntersOwnExposure()

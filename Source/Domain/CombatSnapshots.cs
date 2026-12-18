@@ -13,6 +13,13 @@ public sealed record AnimalThreatSnapshot(
     float BaseManhunterOnDamageChance,
     bool IsScaria,
     int NearbySameSpeciesCount,
+    bool IsSharpDamage = true,
+    IReadOnlyList<PackMemberThreatSnapshot>? NearbyPackMembers = null);
+
+public readonly record struct PackMemberThreatSnapshot(
+    float EffectiveHp,
+    float MeleeDps,
+    float ArmorPenetration,
     bool IsSharpDamage = true);
 
 public sealed record HunterSnapshot(
