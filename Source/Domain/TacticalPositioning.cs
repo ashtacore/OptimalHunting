@@ -18,7 +18,10 @@ public readonly record struct GridPoint(int X, int Z)
 public sealed record TacticalPositionContext(
     GridPoint HunterPos, GridPoint TargetPos, int MapWidth, int MapHeight,
     float WeaponRange, float WeaponMinRange, bool IsMelee, float TargetRetaliationChance,
-    IReadOnlyList<GridPoint> NearbyPackPositions, IReadOnlyList<GridPoint> FriendlyShooterPositions);
+    IReadOnlyList<GridPoint> NearbyPackPositions, IReadOnlyList<GridPoint> FriendlyShooterPositions)
+{
+    public float MinimumSafeDistance { get; init; }
+}
 
 public readonly record struct TacticalCellCandidate(
     GridPoint Pos, float CoverScore, bool HasLineOfSight, bool IsStandableAndReachable);
@@ -34,17 +37,18 @@ public static class TacticalPositionScorer
         GridPoint target = context.TargetPos;
         float distance = cell.DistanceTo(target);
         float range = context.IsMelee ? Math.Min(context.WeaponRange, 1.42f) : context.WeaponRange;
+        float minRange = Math.Max(context.WeaponMinRange, context.MinimumSafeDistance);
         if (!candidate.IsStandableAndReachable || !candidate.HasLineOfSight
             || cell.X < 0 || cell.X >= context.MapWidth || cell.Z < 0 || cell.Z >= context.MapHeight
             || !float.IsFinite(range) || range <= 0f || distance == 0f
-            || distance < context.WeaponMinRange || distance > range)
+            || distance < minRange || distance > range)
         {
             return float.NegativeInfinity;
         }
 
         bool retaliates = context.TargetRetaliationChance > 0f;
         float preferredRange = Math.Clamp(retaliates && !context.IsMelee ? range * 0.8f : config.CloseInDocileRange,
-            Math.Clamp(context.WeaponMinRange, 0f, range), range);
+            minRange, range);
         float score = -32f * MathF.Abs(distance - preferredRange) / range
             - 0.05f * Math.Min(cell.DistanceTo(context.HunterPos), 80f);
 
@@ -64,7 +68,7 @@ public static class TacticalPositionScorer
         if (config.EnableMapEdgeHerding)
             score += 6f * EdgeAlignment(cell, context, distance);
 
-        return score + ScoreFriendlyFire(cell, target, context.FriendlyShooterPositions);
+        return score + ScoreFriendlyFire(cell, target, distance, context.FriendlyShooterPositions);
     }
 
     public static bool TrySelectBestPosition(IReadOnlyList<TacticalCellCandidate> candidates,
@@ -140,7 +144,8 @@ public static class TacticalPositionScorer
         return -worstPenalty - 6f * closestAlignment;
     }
 
-    private static float ScoreFriendlyFire(GridPoint cell, GridPoint target, IReadOnlyList<GridPoint> shooters)
+    private static float ScoreFriendlyFire(GridPoint cell, GridPoint target, float distanceToTarget,
+        IReadOnlyList<GridPoint> shooters)
     {
         float score = 0f;
         for (int i = 0; i < shooters.Count; i++)
@@ -153,16 +158,24 @@ public static class TacticalPositionScorer
                 continue;
             }
 
-            float shotLength = shooter.DistanceTo(target);
-            if (shotLength == 0f)
-                continue;
-
-            float along = Projection(shooter, target, shotLength, cell);
-            if (along > 0f && along <= shotLength && distanceSquared - along * along <= 1f)
+            if (IsInShotLine(shooter, target, shooter.DistanceTo(target), cell, distanceSquared)
+                || IsInShotLine(cell, target, distanceToTarget, shooter, distanceSquared))
+            {
                 score -= 32f;
+            }
         }
 
         return score;
+    }
+
+    private static bool IsInShotLine(GridPoint origin, GridPoint target, float shotLength, GridPoint ally,
+        float distanceSquared)
+    {
+        if (shotLength == 0f)
+            return false;
+
+        float along = Projection(origin, target, shotLength, ally);
+        return along > 0f && along <= shotLength && distanceSquared - along * along <= 1f;
     }
 
     private static float Projection(GridPoint origin, GridPoint endpoint, float length, GridPoint cell) =>

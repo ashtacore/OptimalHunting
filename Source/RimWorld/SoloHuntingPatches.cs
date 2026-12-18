@@ -57,9 +57,9 @@ internal static class SoloHuntingPatches
     private static class HuntingJobPatch
     {
         [HarmonyPostfix]
-        private static void HasJobOnThingPostfix(Pawn pawn, Thing t, bool forced, ref bool __result)
+        private static void HasJobOnThingPostfix(Pawn pawn, Thing t, ref bool __result)
         {
-            if (!__result || forced || !pawn.IsFreeColonist || OptimalHuntingMod.Settings is not { } settings
+            if (!__result || !pawn.IsFreeColonist || OptimalHuntingMod.Settings is not { } settings
                 || pawn.equipment?.Primary?.def.IsRangedWeapon == true)
             {
                 return;

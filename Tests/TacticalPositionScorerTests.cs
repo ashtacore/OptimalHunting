@@ -12,10 +12,12 @@ internal static class TacticalPositionScorerTests
     public static void Run()
     {
         DocilePreyPrefersConfiguredCloseRange();
+        DocilePreyWithDeathHazardRequiresStandoff();
         RetaliatoryPreyPrefersStandoffAndCover();
         EdgeHerdingPrefersApproachingFromTheBoundary();
         PackAvoidancePrefersTheClearFlank();
         ShootersKeepNearbyAlliesOutOfTheShotLine();
+        ShootersAvoidAimingThroughAllies();
         InvalidCellsAreRejectedAndTiesAreDeterministic();
     }
 
@@ -39,6 +41,21 @@ internal static class TacticalPositionScorerTests
         ExpectPreference(Cell(66, 50), Cell(54, 50), context, NeutralConfig, "Standoff beats lunge range");
         ExpectPreference(Cell(66, 50) with { CoverScore = 0.6f }, Cell(34, 50), context, NeutralConfig,
             "Cover improves a standoff position");
+    }
+
+    private static void DocilePreyWithDeathHazardRequiresStandoff()
+    {
+        TacticalPositionContext context = Context(new GridPoint(50, 50)) with { MinimumSafeDistance = 6.5f };
+        HuntingConfig config = NeutralConfig with { CloseInDocileRange = 4f };
+        TacticalCellCandidate[] unsafeCells = { Cell(54, 50), Cell(56, 50) };
+        Check(!TacticalPositionScorer.TrySelectBestPosition(unsafeCells, context, config, out _),
+            "A docile target's death hazard rules out every cell inside the standoff distance");
+
+        TacticalCellCandidate[] candidates = { unsafeCells[0], unsafeCells[1], Cell(57, 50) };
+        Check(TacticalPositionScorer.TrySelectBestPosition(candidates, context, config, out GridPoint best)
+            && best == new GridPoint(57, 50), "A safe firing position beats closing in on docile prey");
+        Check(!TacticalPositionScorer.TrySelectBestPosition(candidates, context with { WeaponRange = 6f }, config, out _),
+            "A weapon that cannot reach from the safe standoff has no tactical firing position");
     }
 
     private static void EdgeHerdingPrefersApproachingFromTheBoundary()
@@ -77,6 +94,16 @@ internal static class TacticalPositionScorerTests
             "Staying within five tiles of a shooter beats standing farther downrange");
         ExpectPreference(Cell(50, 54), Cell(46, 50), context, NeutralConfig,
             "A clear flank beats standing beyond five tiles in the shot line");
+    }
+
+    private static void ShootersAvoidAimingThroughAllies()
+    {
+        TacticalPositionContext context = Context(new GridPoint(50, 50), retaliation: 0.2f) with
+        {
+            FriendlyShooterPositions = new[] { new GridPoint(40, 50) }
+        };
+        ExpectPreference(Cell(50, 66), Cell(34, 50), context, NeutralConfig,
+            "An equally distant clear flank beats shooting through an ally six tiles downrange");
     }
 
     private static void InvalidCellsAreRejectedAndTiesAreDeterministic()

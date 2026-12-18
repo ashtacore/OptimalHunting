@@ -10,6 +10,8 @@ namespace OptimalHunting;
 internal static class TacticalPositionFinder
 {
     private const int MaxRadialSamples = 384;
+    // The largest vanilla death explosion reaches 4.9 tiles.
+    private const float DeathExplosionStandoff = 6.5f;
 
     public static bool TryFindTacticalPosition(Pawn hunter, Pawn victim, Verb attackVerb, HuntingConfig config,
         IReadOnlyList<IntVec3>? friendlyShooterPositions, out IntVec3 bestCell) =>
@@ -27,7 +29,11 @@ internal static class TacticalPositionFinder
         float range = Math.Min(attackVerb.EffectiveRange, maxRangeFromTarget);
         if (isMelee)
             range = Math.Min(range, 1.42f);
-        float minRange = attackVerb.verbProps.EffectiveMinRange(victim, hunter);
+        float weaponMinRange = attackVerb.verbProps.EffectiveMinRange(victim, hunter);
+        float minimumSafeDistance = !isMelee && victim.RaceProps?.DeathActionWorker?.DangerousInMelee == true
+            ? DeathExplosionStandoff
+            : 0f;
+        float minRange = Math.Max(weaponMinRange, minimumSafeDistance);
         if (!float.IsFinite(range) || range <= 0f || minRange > range
             || !CombatSnapshotMapper.TryMapHunter(hunter, victim, config, out HunterSnapshot? hunterSnapshot))
         {
@@ -49,8 +55,11 @@ internal static class TacticalPositionFinder
 
         IntVec3 target = victim.Position;
         var context = new TacticalPositionContext(ToGridPoint(hunter.Position), ToGridPoint(target),
-            map.Size.x, map.Size.z, range, minRange, isMelee, retaliation,
-            (IReadOnlyList<GridPoint>?)pack ?? Array.Empty<GridPoint>(), shooters);
+            map.Size.x, map.Size.z, range, weaponMinRange, isMelee, retaliation,
+            (IReadOnlyList<GridPoint>?)pack ?? Array.Empty<GridPoint>(), shooters)
+        {
+            MinimumSafeDistance = minimumSafeDistance
+        };
 
         float radialRange = Math.Min(range, MathF.BitDecrement(GenRadial.MaxRadialPatternRadius));
         int count = GenRadial.NumCellsInRadius(radialRange);
