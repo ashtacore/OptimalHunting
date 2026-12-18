@@ -160,7 +160,8 @@ public static class HuntRiskEvaluator
                 hunter.IsMelee ? 0d : dps, Math.Max(0d, range - MeleeContactRange), NonNegative(hunter.MoveSpeed));
             partyDps += dps;
             landedHitsPerSecond += accuracy;
-            weightedRetaliation += accuracy * ComputePerHitRetaliationChance(animal, hunter, range);
+            // RimWorld 1.7.5041 passes -1 to the damage-path roll, which clamps to the 1-tile endpoint.
+            weightedRetaliation += accuracy * ComputePerHitRetaliationChance(animal, hunter, 1f);
         }
 
         if (partyDps == 0d)

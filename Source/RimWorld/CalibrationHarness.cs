@@ -25,12 +25,29 @@ internal static class CalibrationHarness
             new("Grizzly Bear Solo", "Bear_Grizzly", 1, 1),
             new("Elephant Pack (3)", "Elephant", 3, 6),
             new("Thrumbo Solo", "Thrumbo", 1, 6),
-            new("Cougar vs Armored Melee", "Cougar", 1, 1, Melee: true, Armored: true),
-            new("Cougar vs Unarmored Melee", "Cougar", 1, 1, Melee: true)
+            new("Cougar Solo (Melee Test)", "Cougar", 1, 1)
         ];
-        var options = presets.Select(preset => new DebugMenuOption(preset.Name, DebugMenuOptionMode.Tool,
-            () => SpawnMatchup(preset)));
-        Find.WindowStack.Add(new Dialog_DebugOptionListLister(options, "Choose a matchup, then click an open area"));
+        var options = presets.Select(preset => new DebugMenuOption(preset.Name, DebugMenuOptionMode.Action,
+            () => OpenLoadouts(preset)));
+        Find.WindowStack.Add(new Dialog_DebugOptionListLister(options, "Choose an animal matchup"));
+    }
+
+    private static void OpenLoadouts(Preset preset)
+    {
+        Loadout[] loadouts =
+        [
+            new("Novice Bow", "skill 4, recurve bow, unarmored", 4, "Bow_Recurve"),
+            new("Standard Rifle", "skill 10, bolt-action rifle, flak vest", 10, "Gun_BoltActionRifle",
+                Armor: "Apparel_FlakVest"),
+            new("Veteran Assault", "skill 15, assault rifle, recon armor", 15, "Gun_AssaultRifle",
+                Armor: "Apparel_ArmorRecon", Helmet: "Apparel_ArmorHelmetRecon"),
+            new("Unarmored Melee", "skill 10, steel longsword", 10, "MeleeWeapon_LongSword", Stuff: "Steel"),
+            new("Armored Melee", "skill 16, plasteel longsword, marine armor", 16, "MeleeWeapon_LongSword",
+                Stuff: "Plasteel", Armor: "Apparel_PowerArmor", Helmet: "Apparel_PowerArmorHelmet")
+        ];
+        var options = loadouts.Select(loadout => new DebugMenuOption(
+            $"{loadout.Name} ({loadout.Description})", DebugMenuOptionMode.Tool, () => SpawnMatchup(preset, loadout)));
+        Find.WindowStack.Add(new Dialog_DebugOptionListLister(options, "Choose a hunter loadout, then click an open area"));
     }
 
     [DebugAction(Category, "Track trial on selected animal", allowedGameStates = AllowedGameStates.PlayingOnMap)]
@@ -52,10 +69,11 @@ internal static class CalibrationHarness
             return;
         }
 
-        var (selection, hunters) = map.GetComponent<HuntingOrderMapComponent>().PreviewCalibrationParty(animal);
-        if (!tracker.StartTrial($"Selected: {animal.kindDef.label}", animal, hunters, selection.RiskEstimate))
+        var orders = map.GetComponent<HuntingOrderMapComponent>();
+        var (prediction, hunters) = orders.PreviewCalibrationParty(animal);
+        if (prediction == null || !tracker.StartTrial($"Selected: {animal.kindDef.label}", animal, hunters, prediction))
         {
-            Reject("No eligible hunters were predicted for this animal.");
+            Reject("Select an animal with an active hunt order or hunting job and eligible hunters.");
             return;
         }
 
@@ -81,7 +99,7 @@ internal static class CalibrationHarness
         if (map.GetComponent<CalibrationMapComponent>().ExportCsv(out string path))
             Notify($"Calibration CSV exported to {path}");
         else
-            Reject($"Could not export calibration CSV to {path}. See the log for details.");
+            Reject("Could not export calibration CSV. See the log for details.");
     }
 
     [DebugAction(Category, "Clear calibration trials", allowedGameStates = AllowedGameStates.PlayingOnMap)]
@@ -94,7 +112,7 @@ internal static class CalibrationHarness
         Notify("Calibration trial records and active tracking cleared.");
     }
 
-    private static void SpawnMatchup(Preset preset)
+    private static void SpawnMatchup(Preset preset, Loadout loadout)
     {
         if (!Prefs.DevMode || Find.CurrentMap is not { } map)
             return;
@@ -106,15 +124,23 @@ internal static class CalibrationHarness
             return;
         }
 
-        PawnKindDef animalKind = DefDatabase<PawnKindDef>.GetNamedSilentFail(preset.AnimalKind);
-        ThingDef weapon = DefDatabase<ThingDef>.GetNamedSilentFail(preset.Melee ? "MeleeWeapon_LongSword" : "Gun_BoltActionRifle");
-        ThingDef? stuff = preset.Melee ? DefDatabase<ThingDef>.GetNamedSilentFail("Plasteel") : null;
-        ThingDef? armor = preset.Armored ? DefDatabase<ThingDef>.GetNamedSilentFail("Apparel_PowerArmor") : null;
-        ThingDef? helmet = preset.Armored ? DefDatabase<ThingDef>.GetNamedSilentFail("Apparel_PowerArmorHelmet") : null;
-        if (animalKind?.race?.race?.Animal != true || weapon?.IsWeapon != true || Faction.OfPlayer == null
-            || (preset.Melee && stuff == null) || (preset.Armored && (armor == null || helmet == null)))
+        if (!OptimalHuntingBootstrap.HarmonyReady)
         {
-            Reject($"Required pawn or equipment definitions are missing for {preset.Name}.");
+            Reject("Calibration presets require the OptimalHunting Harmony patches.");
+            return;
+        }
+
+        string scenarioName = $"{preset.Name} | {loadout.Name}";
+        PawnKindDef animalKind = DefDatabase<PawnKindDef>.GetNamedSilentFail(preset.AnimalKind);
+        ThingDef weapon = DefDatabase<ThingDef>.GetNamedSilentFail(loadout.Weapon);
+        ThingDef? stuff = loadout.Stuff is { } stuffName ? DefDatabase<ThingDef>.GetNamedSilentFail(stuffName) : null;
+        ThingDef? armor = loadout.Armor is { } armorName ? DefDatabase<ThingDef>.GetNamedSilentFail(armorName) : null;
+        ThingDef? helmet = loadout.Helmet is { } helmetName ? DefDatabase<ThingDef>.GetNamedSilentFail(helmetName) : null;
+        if (animalKind?.race?.race?.Animal != true || weapon?.IsWeapon != true || Faction.OfPlayer == null
+            || (loadout.Stuff != null && stuff == null) || (loadout.Armor != null && armor == null)
+            || (loadout.Helmet != null && helmet == null))
+        {
+            Reject($"Required pawn or equipment definitions are missing for {scenarioName}.");
             return;
         }
 
@@ -160,17 +186,15 @@ internal static class CalibrationHarness
                 faction: Faction.OfPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false,
                 mustBeCapableOfViolence: true, forceNoGear: true, forceBaselinerChance: 1f,
                 validatorPostGear: CombatSnapshotMapper.HasHuntingWorkEnabled));
-            hunter.skills.GetSkill(SkillDefOf.Shooting).Level = 12;
-            hunter.skills.GetSkill(SkillDefOf.Melee).Level = 16;
+            hunter.skills.GetSkill(weapon.IsRangedWeapon ? SkillDefOf.Shooting : SkillDefOf.Melee).Level = loadout.Skill;
 
             var equipment = (ThingWithComps)ThingMaker.MakeThing(weapon, stuff);
             equipment.GetComp<CompQuality>()?.SetQuality(QualityCategory.Normal, null);
             hunter.equipment.AddEquipment(equipment);
-            if (armor != null && helmet != null)
-            {
+            if (armor != null)
                 WearArmor(hunter, armor);
+            if (helmet != null)
                 WearArmor(hunter, helmet);
-            }
 
             hunters[i] = hunter;
             GenSpawn.Spawn(hunter, spawnCells[preset.PackSize + i], map);
@@ -178,17 +202,17 @@ internal static class CalibrationHarness
 
         var orders = map.GetComponent<HuntingOrderMapComponent>();
         if (!orders.TryStartCalibrationPriorityHunt(animals[0], hunters, out var participants, out var prediction)
-            || !tracker.StartTrial(preset.Name, animals[0], participants, prediction))
+            || !tracker.StartTrial(scenarioName, animals[0], participants, prediction))
         {
-            orders.CancelOrder(animals[0]);
+            orders.EndCalibrationOrder(animals[0]);
             foreach (Pawn pawn in hunters.Concat(animals))
                 pawn.Destroy();
 
-            Reject($"{preset.Name} could not start with its full squad. Check hunting eligibility, melee safety, and rally space.");
+            Reject($"{scenarioName} could not start with its full squad. Check hunting eligibility, melee safety, and rally space.");
             return;
         }
 
-        Notify($"Started {preset.Name} with {participants.Count} hunters. Predicted zero downed or killed: {prediction.ZeroDownedProbability:P1}.");
+        Notify($"Started {scenarioName} with {participants.Count} hunters. Predicted zero downed or killed: {prediction.ZeroDownedProbability:P1}.");
     }
 
     private static void WearArmor(Pawn hunter, ThingDef def)
@@ -202,6 +226,8 @@ internal static class CalibrationHarness
 
     private static void Reject(string message) => Messages.Message(message, MessageTypeDefOf.RejectInput, historical: false);
 
-    private sealed record Preset(string Name, string AnimalKind, int PackSize, int HunterCount,
-        bool Melee = false, bool Armored = false);
+    private sealed record Preset(string Name, string AnimalKind, int PackSize, int HunterCount);
+
+    private sealed record Loadout(string Name, string Description, int Skill, string Weapon,
+        string? Stuff = null, string? Armor = null, string? Helmet = null);
 }

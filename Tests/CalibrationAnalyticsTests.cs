@@ -9,6 +9,8 @@ internal static class CalibrationAnalyticsTests
     {
         SummariesMeasurePredictionsAgainstObservedOutcomes();
         EmptyInputHasZeroTotals();
+        IncompleteOutcomesAreExcluded();
+        InvalidPredictionsDoNotPoisonSummaries();
         CsvQuotesSpecialCharactersAndUsesInvariantNumbers();
     }
 
@@ -39,11 +41,48 @@ internal static class CalibrationAnalyticsTests
             "An empty trial set reports zero totals and no scenario entries");
     }
 
+    private static void IncompleteOutcomesAreExcluded()
+    {
+        var scored = Trial("Bear", 0.75f, downed: 1);
+        CalibrationTrialRecord[] incomplete =
+        [
+            Trial("Bear", 1f) with { Outcome = CalibrationTrialOutcome.Unstarted },
+            Trial("Bear", 1f) with { Outcome = CalibrationTrialOutcome.TimedOut },
+            Trial("Bear", 1f) with { Outcome = CalibrationTrialOutcome.Interrupted },
+            Trial("Bear", 1f) with { Outcome = CalibrationTrialOutcome.DespawnedOther }
+        ];
+        CalibrationTrialRecord[] mixed = [scored, .. incomplete];
+        var expected = new CalibrationSummary("Overall", 1, 0.75f, 0f, 0.75f, 0.5625f, 0f, 100f, 4);
+        Check(Array.TrueForAll(incomplete, trial => !trial.ZeroDownedSucceeded)
+            && CalibrationAnalyzer.SummarizeAll(mixed) == expected
+            && CalibrationAnalyzer.SummarizeByScenario(mixed)[0] == (expected with { ScenarioName = "Bear" })
+            && CalibrationAnalyzer.SummarizeAll(incomplete) == new CalibrationSummary("Overall", 0, 0, 0, 0, 0, 0, 0, 4),
+            "Incomplete trials never count as successful observations or affect either summary");
+    }
+
+    private static void InvalidPredictionsDoNotPoisonSummaries()
+    {
+        CalibrationTrialRecord[] trials =
+        [
+            Trial("Deer", 0f, killed: 1),
+            Trial("Deer", 1f, escaped: true),
+            Trial("Deer", float.NaN),
+            Trial("Deer", float.PositiveInfinity),
+            Trial("Deer", float.NegativeInfinity),
+            Trial("Deer", -0.01f),
+            Trial("Deer", 1.01f)
+        ];
+        var expected = new CalibrationSummary("Overall", 2, 0.5f, 0.5f, 0f, 0f, 0.5f, 100f, 5);
+        Check(CalibrationAnalyzer.SummarizeAll(trials) == expected
+            && CalibrationAnalyzer.SummarizeByScenario(trials)[0] == (expected with { ScenarioName = "Deer" }),
+            "Both summaries retain endpoints and exclude non-finite and out-of-range predictions");
+    }
+
     private static void CsvQuotesSpecialCharactersAndUsesInvariantNumbers()
     {
         const string header = "ScenarioName,AnimalKind,PackSize,HunterCount,PredictedZeroDownedProbability," +
             "PredictedRetaliationProbability,ColonistsDowned,ColonistsKilled,MaxHunterDamageRatio," +
-            "PreyEscapedOffMap,TicksToResolve\r\n";
+            "PreyEscapedOffMap,TicksToResolve,Outcome,PrimaryKillTicks\r\n";
         var originalCulture = CultureInfo.CurrentCulture;
         try
         {
@@ -51,10 +90,12 @@ internal static class CalibrationAnalyticsTests
             string csv = CalibrationAnalyzer.FormatCsv(
             [
                 Trial("Pack, \"north\"\r\nrun", 0.75f, escaped: true) with { AnimalKind = "Muffalo\nadult" },
-                Trial("Solo", 0.5f, downed: 1)
+                Trial("Solo", 0.5f, downed: 1) with { PrimaryKillTicks = 85 },
+                Trial("Solo", 0.5f) with { Outcome = CalibrationTrialOutcome.TimedOut }
             ]);
-            Check(csv == header + "\"Pack, \"\"north\"\"\r\nrun\",\"Muffalo\nadult\",4,2,0.75,0.5,0,0,0.25,True,100\r\n"
-                + "Solo,Muffalo,4,2,0.5,0.5,1,0,0.25,False,100\r\n"
+            Check(csv == header + "\"Pack, \"\"north\"\"\r\nrun\",\"Muffalo\nadult\",4,2,0.75,0.5,0,0,0.25,True,100,EscapedOffMap,\r\n"
+                + "Solo,Muffalo,4,2,0.5,0.5,1,0,0.25,False,100,Completed,85\r\n"
+                + "Solo,Muffalo,4,2,0.5,0.5,0,0,0.25,False,100,TimedOut,\r\n"
                 && CalibrationAnalyzer.FormatCsv([]) == header,
                 "CSV emits CRLF records, escapes embedded separators and line breaks, and uses invariant decimals");
         }
@@ -66,5 +107,6 @@ internal static class CalibrationAnalyticsTests
 
     private static CalibrationTrialRecord Trial(string name, float prediction, int downed = 0, int killed = 0,
         bool escaped = false, int ticks = 100) =>
-        new(name, "Muffalo", 4, 2, prediction, 0.5f, downed, killed, 0.25f, escaped, ticks);
+        new(name, "Muffalo", 4, 2, prediction, 0.5f, downed, killed, 0.25f,
+            escaped ? CalibrationTrialOutcome.EscapedOffMap : CalibrationTrialOutcome.Completed, ticks);
 }

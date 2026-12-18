@@ -9,6 +9,7 @@ internal static class HuntRiskEvaluatorTests
         DocilePreyRequiresAnEffectiveHunter();
         RetaliationUsesEngagementDistanceAndInstigator();
         MeleeContactTriplesBaseRetaliation();
+        RangedDamageUsesTheLiveRetaliationEndpoint();
         RepresentativeMatchupsSizeParties();
         WoundedPreyStillRisksOneFullHit();
         CombatStrengthAndProtectionChangeSurvival();
@@ -124,6 +125,15 @@ internal static class HuntRiskEvaluatorTests
             "Against a cougar profile, armor can qualify a melee hunter who would otherwise be rejected");
     }
 
+    private static void RangedDamageUsesTheLiveRetaliationEndpoint()
+    {
+        var prey = Prey() with { BaseManhunterOnDamageChance = 0.1f, EffectiveHp = 1f };
+        var hunter = RangedHunter() with { WeaponRange = 30f, HuntingStealth = 0f, InstigatorManhunterFactor = 1f };
+        var estimate = HuntRiskEvaluator.Evaluate(prey, [hunter], new HuntingConfig());
+        Check(MathF.Abs(estimate.ExpectedRetaliationProbability - 0.30f) < 1e-6f,
+            "One ranged hit at 30 tiles uses the live damage-path retaliation roll of 30% for a 10% base chance");
+    }
+
     private static void CombatStrengthAndProtectionChangeSurvival()
     {
         var config = new HuntingConfig();
@@ -150,7 +160,7 @@ internal static class HuntRiskEvaluatorTests
             NearbyPackMembers = [new PackMemberThreatSnapshot(100f, 20f, 0f)]
         };
         var estimate = HuntRiskEvaluator.Evaluate(prey, [RangedHunter() with { WeaponRange = 30f }], new HuntingConfig());
-        Check(MathF.Abs(estimate.ExpectedRetaliationProbability - 0.5f) < 1e-6f
+        Check(estimate.ExpectedRetaliationProbability == 1f
             && estimate.ZeroDownedProbability < 0.9f,
             "One landed hit can still trigger a dangerous pack when the target has just one HP");
     }
@@ -184,7 +194,7 @@ internal static class HuntRiskEvaluatorTests
 
         var inaccurate = weaker with { AccuracyAtEngagementRange = 0.5f, HuntingStealth = 1f };
         var mixedAccuracy = HuntRiskEvaluator.Evaluate(prey, [stronger, inaccurate], config);
-        double chancePerHit = prey.BaseManhunterOnDamageChance * (3d - 2d * 0.5d / 29d) / 1.5d;
+        double chancePerHit = prey.BaseManhunterOnDamageChance * 3d / 1.5d;
         double expectedHits = 40d / (10.5d / 1.5d);
         double expectedRetaliation = 1d - Math.Pow(1d - chancePerHit, expectedHits);
         Check(Math.Abs(mixedAccuracy.ExpectedRetaliationProbability - expectedRetaliation) < 1e-6d,
