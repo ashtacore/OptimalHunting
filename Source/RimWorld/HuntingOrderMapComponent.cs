@@ -392,7 +392,8 @@ public sealed class HuntingOrderMapComponent : MapComponent
                 continue;
 
             bool arrived = party.ArrivedHunterIds.Contains(memberId)
-                && (party.Phase == PartyPhase.Engaging || IsAtRally(member, party.RallyCell));
+                && (IsAtRally(member, party.RallyCell)
+                    || (party.Phase == PartyPhase.Engaging && IsNearEngagement(member, hunter, animal, ally)));
             if (!activeMembersOnly || arrived || CanEngageFromCurrentPosition(member, animal, ally.IsMelee))
                 otherHunters.Add(ally);
         }
@@ -406,6 +407,17 @@ public sealed class HuntingOrderMapComponent : MapComponent
     internal static bool IsAtRally(Pawn pawn, GridPoint rallyCell) =>
         pawn.Position.InAllowedArea(pawn) && TacticalPositionFinder.ToGridPoint(pawn.Position).DistanceSquaredTo(rallyCell)
             <= TacticalPositionFinder.RallyArrivalRadius * TacticalPositionFinder.RallyArrivalRadius;
+
+    private static bool IsNearEngagement(Pawn member, Pawn hunter, Pawn animal, HunterSnapshot ally)
+    {
+        if (ally.IsMelee)
+            return member.Position.DistanceTo(hunter.Position) <= 10f
+                || member.Position.DistanceTo(animal.Position) <= 10f;
+
+        float maxSupportRange = System.MathF.Max(ally.WeaponRange, 6f) + 6f;
+        return member.Position.DistanceTo(animal.Position) <= maxSupportRange
+            || member.Position.DistanceTo(hunter.Position) <= 10f;
+    }
 
     private static bool CanEngageFromCurrentPosition(Pawn pawn, Pawn animal, bool isMelee) =>
         isMelee ? pawn.CanReachImmediate(animal, PathEndMode.Touch)
